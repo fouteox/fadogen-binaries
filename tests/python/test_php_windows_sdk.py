@@ -8,7 +8,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from runtime_packages.php import extract_tarball, patch_simd_shims, unpack_windows_deps, windows_sdk_package
+from runtime_packages.php import (
+    extract_tarball,
+    patch_simd_shims,
+    unpack_windows_deps,
+    windows_sdk_frankenphp_package,
+    windows_sdk_package,
+)
 from runtime_packages.smoke import portable_machine, verify_windows_machines
 from runtime_packages.sources import (
     windows_deps_packages,
@@ -30,11 +36,17 @@ TARGET = {"os": "windows", "arch": "arm64", "runner": "windows-11-arm", "engine"
 SERIES = "ICU-77.1-1-vs17-arm64.zip\r\nzlib-1.3.1-vs17-arm64.zip\r\n"
 
 
+DIRECTORY = tempfile.TemporaryDirectory()
+
+
+def tearDownModule():
+    DIRECTORY.cleanup()
+
+
 class Cache:
     def __init__(self):
         self.urls = []
-        self.directory = tempfile.TemporaryDirectory()
-        self.series = Path(self.directory.name) / "series.txt"
+        self.series = Path(DIRECTORY.name) / "series.txt"
         self.series.write_text(SERIES)
 
     def source(self, url):
@@ -204,3 +216,32 @@ class WindowsMachineTests(unittest.TestCase):
             x64_root.mkdir()
             (x64_root / "a.exe").write_bytes(portable_image(0x8664))
             verify_windows_machines(x64_root, "x86_64", evidence)
+
+
+class WindowsSdkFrankenphpTests(unittest.TestCase):
+    def test_frankenphp_builds_from_the_sources_of_its_php_package(self):
+        cache = Cache()
+        php = TARGET | {"service": "php", "major": "8.5", "deps": "x", "id": "y", "filename": "z"}
+        php |= windows_sdk_package(RELEASES, "8.5", TARGET, "php-sdk-2.9.0", {"redis": "6.3.0"}, {}, cache)
+        go = {
+            "name": "go",
+            "version": "1.27.5",
+            "sha256": "e" * 64,
+            "url": "https://go.dev/dl/go1.27.5.windows-arm64.zip",
+        }
+        package = windows_sdk_frankenphp_package(
+            php, {"minimum": "1.12.0"}, {"frankenphp": "1.13.0", "go": go}, cache
+        )
+        self.assertEqual(
+            (package["service"], package["engine"], package["redis"]), ("frankenphp", "sdk", "6.3.0")
+        )
+        self.assertEqual(package["components"][: len(php["components"])], php["components"])
+        self.assertEqual(
+            [row["name"] for row in package["components"][len(php["components"]) :]],
+            ["frankenphp", "go", "recipe"],
+        )
+        self.assertFalse({"deps", "id", "filename"} & set(package))
+        with self.assertRaises(ValueError):
+            windows_sdk_frankenphp_package(
+                php, {"minimum": "1.14.0"}, {"frankenphp": "1.13.0", "go": go}, cache
+            )

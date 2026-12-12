@@ -184,8 +184,8 @@ def windows_devel_source(document, major):
     }
 
 
-def go_release(document):
-    """The latest stable Go release, as the ZIP of its windows-amd64 toolchain."""
+def go_release(document, arch="amd64"):
+    """The latest stable Go release, as the ZIP of its Windows toolchain for `arch`."""
     releases = [row for row in document if row.get("stable")]
     if not releases:
         raise ValueError("go.dev lists no stable Go release")
@@ -195,12 +195,12 @@ def go_release(document):
     archives = [
         row
         for row in releases[0].get("files", [])
-        if row.get("os") == "windows" and row.get("arch") == "amd64" and row.get("kind") == "archive"
+        if row.get("os") == "windows" and row.get("arch") == arch and row.get("kind") == "archive"
     ]
     if len(archives) != 1:
-        raise ValueError("Missing or ambiguous Go archive for windows-amd64")
+        raise ValueError(f"Missing or ambiguous Go archive for windows-{arch}")
     archive = archives[0]
-    if archive.get("filename") != f"{version}.windows-amd64.zip" or not re.fullmatch(
+    if archive.get("filename") != f"{version}.windows-{arch}.zip" or not re.fullmatch(
         r"[a-f0-9]{64}", archive.get("sha256", "")
     ):
         raise ValueError("Invalid Go archive name or checksum")

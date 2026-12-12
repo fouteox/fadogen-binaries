@@ -95,6 +95,10 @@ class SourceTests(unittest.TestCase):
                 "url": "https://go.dev/dl/go1.27.5.windows-amd64.zip",
             },
         )
+        arm64 = archive | {"filename": "go1.27.5.windows-arm64.zip", "arch": "arm64", "sha256": "e" * 64}
+        document[1]["files"].append(arm64)
+        self.assertEqual(go_release(document, "arm64")["url"], "https://go.dev/dl/go1.27.5.windows-arm64.zip")
+        self.assertEqual(go_release(document)["sha256"], "d" * 64)
         for broken in [
             [],
             [{"version": "go1.27.5", "stable": True, "files": [installer]}],
