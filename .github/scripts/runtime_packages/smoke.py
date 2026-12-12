@@ -23,6 +23,40 @@ from native_packages.common import file_digest, write_json
 from native_packages.planning import validate_receipt
 from native_packages.smoke import free_port, process_command, require, verify_linux_libraries
 
+WINDOWS_MACHINES = {"x86_64": 0x8664, "arm64": 0xAA64}
+
+
+def portable_machine(path):
+    """The machine field of a PE file's COFF header, or None when the file is no PE image."""
+    with path.open("rb") as image:
+        header = image.read(0x40)
+        if len(header) < 0x40 or header[:2] != b"MZ":
+            return None
+        image.seek(struct.unpack_from("<I", header, 0x3C)[0])
+        signature = image.read(6)
+        if len(signature) < 6 or signature[:4] != b"PE\0\0":
+            return None
+        return struct.unpack_from("<H", signature, 4)[0]
+
+
+def verify_windows_machines(root, arch, evidence):
+    """Refuse a Windows archive holding an executable or DLL built for another machine.
+
+    Windows on Arm runs x64 programs under emulation, so the functional checks
+    alone would pass an x64 build in an Arm64 package.
+    """
+    expected = WINDOWS_MACHINES[arch]
+    images = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix.lower() in {".exe", ".dll"}:
+            images[path.relative_to(root).as_posix()] = portable_machine(path)
+    require(images, "The Windows archive holds no executable")
+    foreign = {name: machine for name, machine in images.items() if machine != expected}
+    require(not foreign, f"Executables built for another machine than {arch}: {foreign}")
+    write_json(
+        evidence / "machines.json", {"arch": arch, "machine": f"0x{expected:04X}", "images": sorted(images)}
+    )
+
 
 class Harness:
     def __init__(self, root, scratch, evidence, *, native=True):
@@ -452,6 +486,8 @@ def verify(package, receipt, output):
         try:
             if native and platform.system() == "Linux":
                 verify_linux_libraries(root, evidence)
+            if package["os"] == "windows":
+                verify_windows_machines(root, package["arch"], evidence)
             if package["service"] in ["php", "frankenphp"]:
                 from . import php_smoke
 

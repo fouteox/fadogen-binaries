@@ -114,8 +114,9 @@ jobs:
     if: needs.plan.outputs.should-build == 'true'
     runs-on: ${{ matrix.runner }}
     # SPC compiles PHP and its libraries. Go compiles FrankenPHP for Windows
-    # against the official PHP, after vcpkg builds the libraries it links.
-    timeout-minutes: ${{ matrix.engine == 'spc' && 90 || matrix.engine == 'go' && 60 || 25 }}
+    # against the official PHP, after vcpkg builds the libraries it links. The
+    # PHP SDK compiles PHP for a Windows target windows.php.net does not build.
+    timeout-minutes: ${{ matrix.engine == 'spc' && 90 || (matrix.engine == 'go' || matrix.engine == 'sdk') && 60 || 25 }}
     defaults:
       run:
         shell: bash

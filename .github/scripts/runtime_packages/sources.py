@@ -124,6 +124,51 @@ def windows_php_source(document, major, *, thread_safe=False):
     }
 
 
+def windows_php_source_archive(document, major):
+    """The source ZIP windows.php.net publishes of a branch's release, the tree its builds start from."""
+    release = document[major]
+    version = release["version"]
+    version_key(version)
+    if not version.startswith(major + "."):
+        raise ValueError("PHP Windows release differs from its branch")
+    archive = release.get("source") or {}
+    expected = f"php-{version}-src.zip"
+    if archive.get("path") != expected or not re.fullmatch(r"[a-f0-9]{64}", archive.get("sha256", "")):
+        raise ValueError("Invalid Windows PHP source archive path or checksum")
+    return {
+        "name": "php-src",
+        "version": version,
+        "sha256": archive["sha256"],
+        "url": WINDOWS_RELEASES + expected,
+    }
+
+
+# The dependencies windows.php.net builds PHP against: one series per branch,
+# compiler and architecture, listing one ZIP per library by versioned name.
+WINDOWS_DEPS = "https://downloads.php.net/~windows/php-sdk/deps/"
+
+
+def windows_deps_series(major, abi, arch):
+    """The URL of the stable dependency series of a branch for one compiler and architecture."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", major) or not re.fullmatch(r"vs[0-9]+", abi):
+        raise ValueError("Invalid PHP branch or compiler for a dependency series")
+    if arch not in {"x64", "arm64"}:
+        raise ValueError("Invalid architecture for a dependency series")
+    return f"{WINDOWS_DEPS}series/packages-{major}-{abi}-{arch}-stable.txt"
+
+
+def windows_deps_packages(series, abi, arch):
+    """The URL of each ZIP a dependency series lists, refused if a name leaves its directory."""
+    names = [line.strip() for line in series.splitlines() if line.strip()]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Empty or repeated dependency series")
+    pattern = r"[A-Za-z0-9][A-Za-z0-9._+-]*-" + re.escape(abi) + "-" + re.escape(arch) + r"\.zip"
+    for name in names:
+        if not re.fullmatch(pattern, name):
+            raise ValueError(f"Invalid dependency package name: {name!r}")
+    return {name: f"{WINDOWS_DEPS}{abi}/{arch}/{name}" for name in names}
+
+
 def windows_devel_source(document, major):
     """The devel pack of a branch's thread-safe Windows build: PHP's headers and import library."""
     php = windows_php_source(document, major, thread_safe=True)

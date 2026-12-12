@@ -31,8 +31,11 @@ from .sources import (
     go_release,
     request,
     stable_release,
+    windows_deps_packages,
+    windows_deps_series,
     windows_devel_source,
     windows_php_source,
+    windows_php_source_archive,
 )
 
 # Build tools SPC installs from a prebuilt binary. Nothing they contain is linked
@@ -335,6 +338,9 @@ def php_plan(config, targets, cache):
     xdebug_branches = shipped_branches(
         "Xdebug", {major: supports_branch(xdebug_php, major) for major in branches}
     )
+    sdk = config.get("windows_sdk")
+    if sdk:
+        targets = [*targets, *({**target, "engine": "sdk"} for target in sdk["targets"])]
     if any(target["os"] == "windows" for target in targets):
         pecl = {"xdebug": (xdebug, xdebug_branches), "redis": (redis, branches)}
         dlls = windows_dlls(windows, branches, pecl)
@@ -372,7 +378,19 @@ def php_plan(config, targets, cache):
                 "runner": target["runner"],
                 "packager": php_packager_digest(),
             }
-            if target["os"] == "windows":
+            if target.get("engine") == "sdk":
+                package.update(
+                    windows_sdk_package(
+                        windows,
+                        major,
+                        target,
+                        sdk["release"],
+                        {"redis": redis, **({"xdebug": xdebug} if with_xdebug else {})},
+                        incompatible_releases(config, major),
+                        cache,
+                    )
+                )
+            elif target["os"] == "windows":
                 php = windows_php_source(windows, major)
                 # The package names each DLL it carries, and the catalogue repeats them.
                 package.update(engine="vendor", version=php["version"], runner="windows-2025")
@@ -450,7 +468,7 @@ def php_plan(config, targets, cache):
             packages.append(planned(package))
             if package["engine"] == "spc":
                 packages.append(planned(frankenphp_package(package, config["frankenphp"])))
-            else:
+            elif package["engine"] == "vendor":
                 frankenphp = windows_frankenphp_package(
                     package,
                     windows,
@@ -460,6 +478,57 @@ def php_plan(config, targets, cache):
                 )
                 packages.append(planned(frankenphp))
     return {"packages": packages, "supported": branches, "tools": ["php", "frankenphp"]}
+
+
+# The MSVC toolset of each compiler windows.php.net names its builds after. The
+# Arm64 runner carries Visual Studio 2026, which still installs the toolsets of
+# Visual Studio 2019 and 2022 that the dependencies of older branches match.
+WINDOWS_TOOLSETS = {"vs16": "14.29", "vs17": "14.44", "vs18": None}
+
+
+def windows_sdk_package(windows, major, target, sdk_release, pecl, incompatible, cache):
+    """The fields of a Windows package built from source with the PHP SDK.
+
+    windows.php.net publishes no build for the target, so the package compiles
+    the release its x64 build comes from, with the same compiler and the
+    dependency series windows.php.net publishes for the architecture. Each
+    PECL extension the x64 package adds as a DLL is compiled in the same tree,
+    unless php.json records its release as failing on the branch.
+    """
+    php = windows_php_source(windows, major)
+    abi = php["abi"]
+    if abi not in WINDOWS_TOOLSETS:
+        raise ValueError(f"No MSVC toolset known for the {abi} builds of PHP {major}")
+    if not re.fullmatch(r"php-sdk-[0-9]+\.[0-9]+\.[0-9]+", sdk_release):
+        raise ValueError("Invalid PHP SDK release in php.json")
+    extensions = {name: release for name, release in pecl.items() if incompatible.get(name) != release}
+    sdk_url = f"https://github.com/php/php-sdk-binary-tools/archive/refs/tags/{sdk_release}.zip"
+    series = cache.source(windows_deps_series(major, abi, target["arch"]))
+    # Each library ZIP is pinned here, so a ZIP replaced under its name changes the fingerprint.
+    deps = windows_deps_packages(cache.content(series).read_text(), abi, target["arch"])
+    return {
+        "engine": "sdk",
+        "version": php["version"],
+        "runner": target["runner"],
+        "abi": abi,
+        "toolset": WINDOWS_TOOLSETS[abi],
+        "releaseDate": windows[major][f"nts-{abi}-x64"]["mtime"],
+        **extensions,
+        "components": [
+            windows_php_source_archive(windows, major),
+            {"name": "php-sdk", "version": sdk_release, **cache.source(sdk_url)},
+            {"name": "deps-series", "version": f"{major}-{abi}-{target['arch']}", **series},
+            *({"name": f"dep-{name}", "version": name, **cache.source(url)} for name, url in deps.items()),
+            *(
+                {
+                    "name": f"pecl-{name}",
+                    "version": release,
+                    **cache.source(f"https://pecl.php.net/get/{name}-{release}.tgz"),
+                }
+                for name, release in sorted(extensions.items())
+            ),
+        ],
+    }
 
 
 def planned(package):
@@ -1603,6 +1672,8 @@ def build_windows(package, output, cache, workspace=".cache/php-build"):
         raise ValueError("PHP packager changed after planning")
     if package["service"] == "frankenphp":
         return build_windows_frankenphp(package, workspace, output, cache)
+    if package["engine"] == "sdk":
+        return build_windows_sdk(package, workspace, output, cache)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     downloader = Downloader(cache)
@@ -1615,6 +1686,156 @@ def build_windows(package, output, cache, workspace=".cache/php-build"):
         shutil.rmtree(root / "dev", ignore_errors=False)
         add_pecl_dlls(root / "ext", sources)
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
+        archive = output / package["filename"]
+        write_windows_zip(root, root.parent, archive)
+    return finish_archive(package, archive)
+
+
+# The NEON path of the SIMD shims, bcmath's xsse.h and Zend/zend_simd.h, uses
+# GCC syntax MSVC rejects on Arm64; php-src pull request 24314 fixes it on
+# PHP-8.5. Leaving _M_ARM64 out of their guards builds the scalar path, as on
+# any target without SIMD, until a branch ships the fix.
+SIMD_SHIMS = ("ext/bcmath/libbcmath/src/xsse.h", "Zend/zend_simd.h")
+SIMD_GUARD = "defined(__aarch64__) || defined(_M_ARM64)"
+
+
+def patch_simd_shims(source):
+    """Build the scalar path of the SIMD shims under MSVC, and return how many guards changed."""
+    changed = 0
+    for shim in SIMD_SHIMS:
+        path = source / shim
+        if not path.is_file():
+            continue
+        text = path.read_bytes().decode()
+        changed += text.count(SIMD_GUARD)
+        path.write_bytes(text.replace(SIMD_GUARD, "defined(__aarch64__)").encode())
+    return changed
+
+
+def extract_tarball(path, root, name):
+    """Extract a PECL release below `root` as the directory `name`, its package.xml left out."""
+    with tempfile.TemporaryDirectory(dir=root) as temporary:
+        with tarfile.open(path) as archive:
+            archive.extractall(temporary, filter="data")
+        directories = [entry for entry in Path(temporary).iterdir() if entry.is_dir()]
+        if len(directories) != 1:
+            raise ValueError(f"The {name} release holds no single source directory")
+        return Path(shutil.move(directories[0], root / name))
+
+
+def unpack_windows_deps(package, sources, deps):
+    """Unpack each library ZIP the plan pinned into `deps`, and return their checksums.
+
+    The plan lists every ZIP of the dependency series, so the series fetched
+    here must name the same ones.
+    """
+    listed = windows_deps_packages(sources["deps-series"].read_text(), package["abi"], package["arch"])
+    pinned = {item["version"]: item for item in package["components"] if item["name"].startswith("dep-")}
+    if set(listed) != set(pinned):
+        raise ValueError("The dependency series no longer lists the ZIPs the plan pinned")
+    for name in sorted(pinned):
+        extract_windows_zip(sources[f"dep-{name}"], deps)
+    return {name: pinned[name]["sha256"] for name in sorted(pinned)}
+
+
+def build_windows_sdk(package, workspace, output, cache):
+    """Build the non-thread-safe PHP of a Windows target from source with the PHP SDK.
+
+    `nmake snap` writes the ZIP windows.php.net would publish, with the DLLs of
+    the dependencies, and a second ZIP with the PECL extensions, which the
+    package adds to its `ext` directory as the x64 package adds the DLLs it
+    downloads.
+    """
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    downloader = Downloader(cache)
+    sources = {item["name"]: downloader.fetch(item["url"], item["sha256"]) for item in package["components"]}
+    work = Path(workspace).resolve() / f"sdk-{package['id']}"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    sdk = single_directory(extract_windows_zip(sources["php-sdk"], work / "sdk"))
+    source = extract_windows_zip(sources["php-src"], work / "src")
+    if not (source / "buildconf.bat").is_file():
+        raise ValueError("The Windows PHP source archive holds no tree at its root")
+    guards = patch_simd_shims(source)
+    # The Windows build adds the extensions it finds in ..\pecl beside the tree.
+    pecl = work / "pecl"
+    pecl.mkdir()
+    extensions = [name for name in PECL_DLLS if name in package]
+    for name in extensions:
+        extract_tarball(sources[f"pecl-{name}"], pecl, name)
+    deps = work / "deps"
+    deps.mkdir()
+    arch = package["arch"]
+    dependencies = unpack_windows_deps(package, sources, deps)
+    objects = work / "obj"
+    objects.mkdir()
+    configure = [
+        "configure.bat",
+        "--enable-snapshot-build",
+        "--disable-debug-pack",
+        "--without-analyzer",
+        # PHP 8.4 and older build COM support into php8.dll unless asked for its DLL.
+        "--enable-com-dotnet=shared",
+        "--disable-zts",
+        "--disable-test-ini",
+        f"--enable-object-out-dir={objects}",
+        f"--with-php-build={deps}",
+    ]
+    task = work / "task.bat"
+    task.write_text(
+        "\r\n".join(
+            [
+                "@echo off",
+                f'cd /d "{source}"',
+                "cmd /c buildconf.bat --force || exit /b 3",
+                f"cmd /c {' '.join(configure)} || exit /b 3",
+                "nmake /NOLOGO || exit /b 3",
+                "nmake /NOLOGO snap || exit /b 3",
+                "exit /b 0",
+                "",
+            ]
+        )
+    )
+    toolset = ["-s", package["toolset"]] if package["toolset"] else []
+    # The compiler writes to the job log, where a failed build shows why.
+    subprocess.run(
+        [
+            "cmd",
+            "/c",
+            str(sdk / "phpsdk-starter.bat"),
+            "-c",
+            package["abi"],
+            "-a",
+            arch,
+            *toolset,
+            "-t",
+            str(task),
+        ],
+        check=True,
+    )
+    release = objects / "Release"
+    flavor = f"nts-Win32-{package['abi']}-{arch}"
+    built = release / f"php-{package['version']}-{flavor}.zip"
+    pecl_zip = release / f"pecl-{package['version']}-{flavor}.zip"
+    if not built.is_file() or (extensions and not pecl_zip.is_file()):
+        raise ValueError("nmake snap wrote no PHP or PECL ZIP")
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        root = extract_windows_zip(built, Path(temporary) / f"php-{package['version']}")
+        if not (root / "php.exe").is_file() or not (root / "php-cgi.exe").is_file():
+            raise ValueError("The Windows PHP build is missing CLI or CGI")
+        (root / "php.exe").rename(root / "php-cli.exe")
+        shutil.rmtree(root / "dev", ignore_errors=True)
+        if extensions:
+            with zipfile.ZipFile(pecl_zip) as archive:
+                names = {Path(name).name: name for name in archive.namelist()}
+                for extension in extensions:
+                    dll = f"php_{extension}.dll"
+                    if dll not in names:
+                        raise ValueError(f"The PECL build holds no {dll}")
+                    (root / "ext" / dll).write_bytes(archive.read(names[dll]))
+        provenance = {"recipe_commit": recipe_commit(), "simd_guards": guards, "dependencies": dependencies}
+        write_json(root / "PROVENANCE.json", package | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root.parent, archive)
     return finish_archive(package, archive)

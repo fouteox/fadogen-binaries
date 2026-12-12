@@ -75,6 +75,16 @@
       "sqlsrv": "5.13.3"
     }
   },
+  "windows_sdk": {
+    "release": "php-sdk-2.9.0",
+    "targets": [
+      {
+        "os": "windows",
+        "arch": "arm64",
+        "runner": "windows-11-arm"
+      }
+    ]
+  },
   "frankenphp": {
     "minimum": "1.13.2",
     "packages": [
