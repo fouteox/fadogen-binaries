@@ -1812,6 +1812,9 @@ def sdk_snapshot(package, sources, work, *, thread_safe):
         # PHP 8.4 and older build COM support into php8.dll unless asked for its DLL.
         "--enable-com-dotnet=shared",
         "--enable-zts" if thread_safe else "--disable-zts",
+        # PHP 8.4 and later leave the JIT out on Windows Arm64. PHP 8.3 builds it,
+        # and its thread-safe build then calls __readgsqword, which only x64 has.
+        *(["--disable-opcache-jit"] if arch == "arm64" else []),
         "--disable-test-ini",
         f"--enable-object-out-dir={objects}",
         f"--with-php-build={deps}",
