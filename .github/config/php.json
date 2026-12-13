@@ -96,36 +96,22 @@
     ]
   },
   "spc": {
-    "version": "3.0.0",
+    "version": "3.0.1",
     "fixes": {
-      "release": "3.0.0",
-      "sources": {
-        "icu": {
-          "version": "79.1",
-          "url": "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz"
-        },
-        "sqlite": {
-          "version": "3.55.0",
-          "url": "https://www.sqlite.org/2026/sqlite-autoconf-3550000.tar.gz"
-        },
-        "unixodbc": {
-          "version": "2.3.14",
-          "url": "https://www.unixodbc.org/unixODBC-2.3.14.tar.gz"
-        }
-      }
+      "release": "3.0.1"
     },
     "assets": {
       "spc-linux-aarch64.tar.gz": {
-        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.0/spc-linux-aarch64.tar.gz",
-        "sha256": "4ef81247a24dc9292ca00573ab96b504c63c42b482157c1eeec87576974c3b7f"
+        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.1/spc-linux-aarch64.tar.gz",
+        "sha256": "9f1b71dcc4c9e163e61af52b55a2872403cc7d011426a7e3269ec8212c4fad25"
       },
       "spc-linux-x86_64.tar.gz": {
-        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.0/spc-linux-x86_64.tar.gz",
-        "sha256": "13f09880a269adc39a84ee1ebe5f547026004734dbd9535b602f6edcdd0945a1"
+        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.1/spc-linux-x86_64.tar.gz",
+        "sha256": "5997fa626bd625b48e677fce87e5be64183b53f3ac8cb3445c8fa187a47dbdc0"
       },
       "spc-macos-aarch64.tar.gz": {
-        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.0/spc-macos-aarch64.tar.gz",
-        "sha256": "7de36e954f7aa88f8b1181870814d3fe2cbb4e31196ff9181e2957f34e67b640"
+        "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.1/spc-macos-aarch64.tar.gz",
+        "sha256": "a69cdcfa0386dcc95e1899a9dcc35af5cb50ee520fc522f36886214efbdf4a47"
       }
     }
   },

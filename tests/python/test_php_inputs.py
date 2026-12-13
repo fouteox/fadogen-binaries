@@ -157,9 +157,10 @@ class PhpInputTests(unittest.TestCase):
         # A native architecture would also select the build runner's CPU model.
         self.assertFalse(any("native" in target for target in LINUX_TARGETS.values()))
         self.assertNotIn("SPC_TARGET", macos)
-        # Extensions call PHP functions nothing in PHP itself references.
-        self.assertEqual(macos["SPC_DEFAULT_LDFLAGS"], "")
-        self.assertNotIn("SPC_DEFAULT_LDFLAGS", anonymous)
+        # SPC's own linker flags apply: since 3.0.1 they no longer strip from
+        # macOS the PHP functions only extensions such as Xdebug call.
+        for result in [anonymous, macos]:
+            self.assertNotIn("SPC_DEFAULT_LDFLAGS", result)
         # glibc 2.17 has no epoll_pwait2, whatever Zig's headers declare.
         self.assertEqual(anonymous["SPC_EXTRA_PHP_VARS"], "ac_cv_have_decl_epoll_pwait2=no")
         self.assertNotIn("SPC_EXTRA_PHP_VARS", macos)
@@ -189,7 +190,7 @@ class PhpInputTests(unittest.TestCase):
             self.assertNotIn("SPC_REGISTRIES", environment(PACKAGE, github_token=False))
 
     def test_the_spc_registry_only_replaces_builds(self):
-        # SPC 3.0.0 settles every download before an outside registry loads,
+        # SPC 3.0.1 settles every download before an outside registry loads,
         # so a recipe there would change what SPC reports, not what it downloads.
         registry = json.loads(SPC_REGISTRY.read_text())
         root = SPC_REGISTRY.parent
