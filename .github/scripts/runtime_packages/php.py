@@ -61,8 +61,8 @@ GO_GNU_LICENSE = re.compile(r"GNU (?:AFFERO |LESSER |LIBRARY )?GENERAL PUBLIC LI
 LINUX_TARGETS = {"x86_64": "x86_64-linux-gnu.2.17", "arm64": "aarch64-linux-gnu.2.17"}
 
 # A registry SPC loads after its own. Its classes replace the build of a
-# library whose fix SPC has merged but not yet released, and `spc.fixes` in
-# php.json names the SPC release they were written for.
+# library whose fix SPC has not released, and `spc.fixes` in php.json names the
+# SPC release they were written for.
 SPC_REGISTRY = Path(__file__).resolve().parents[2] / "config/spc-registry/spc.registry.json"
 
 # SPC's source at its release tag. It carries the license texts SPC ships for
@@ -83,6 +83,9 @@ VERSION = re.compile(
     re.IGNORECASE,
 )
 PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
+
+# How SPC locks the version of an artifact it cloned: the branch, then the commit.
+GIT_SNAPSHOT = re.compile(r"dev-.+\+[0-9a-f]{7,40}")
 
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
@@ -120,11 +123,6 @@ FRANKENPHP_SOURCE = "https://github.com/php/frankenphp/archive/refs/tags/v{versi
 # wait with epoll_wait, which it also falls back to at runtime.
 LINUX_CONFIGURE_VARIABLES = "ac_cv_have_decl_epoll_pwait2=no"
 
-# SPC 3.0.0 links macOS with -dead_strip, which drops the PHP functions that only
-# extensions call, such as php_get_module_initialized, so Xdebug cannot load.
-# An empty value keeps SPC's default from applying.
-MACOS_LDFLAGS = ""
-
 
 def php_packager_digest():
     folder = Path(__file__).parent
@@ -147,7 +145,7 @@ def php_packager_digest():
 
 
 def check_fixes(spc):
-    """The fixes SPC has merged but not released, kept only for the release they were written for.
+    """The fixes SPC has not released, kept only for the release they were written for.
 
     `spc.fixes.sources` pins the release of each library whose SPC recipe
     resolves an older one, and the registry replaces the build of a recipe.
@@ -1103,8 +1101,6 @@ def environment(package, *, github_token):
     if package["os"] == "linux":
         result["SPC_TARGET"] = LINUX_TARGETS[package["arch"]]
         result["SPC_EXTRA_PHP_VARS"] = LINUX_CONFIGURE_VARIABLES
-    else:
-        result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     if package["service"] == "frankenphp":
         result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"] = FRANKENPHP_XCADDY_MODULES
         result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"] = FRANKENPHP_GO_TAGS
@@ -1131,7 +1127,8 @@ def version_key(version):
 def check_downgrades(package, lock, sources, published):
     """Refuse an artifact older than the one the target's published package was built from.
 
-    Git artifacts carry no comparable version. A downgrade passes only when
+    Git artifacts carry no comparable version, whether SPC clones the artifact
+    now or cloned it for the published package. A downgrade passes only when
     `downgrades` in php.json names the artifact with that exact version.
     """
     git = {name for name, _, _, entry in lock if entry.get("cache_type") == "git"}
@@ -1143,6 +1140,8 @@ def check_downgrades(package, lock, sources, published):
     for source in sources:
         name, version = source["name"], source["version"]
         if source["kind"] != "source" or name in git or version is None or name not in previous:
+            continue
+        if GIT_SNAPSHOT.fullmatch(previous[name]):
             continue
         if version == previous[name] or package["downgrades"].get(name) == version:
             continue
@@ -1232,7 +1231,7 @@ def extract_bundled_licenses(archive, destination):
 def complete_licenses(spc, workspace, env):
     """Add the license texts SPC bundles and refuse an artifact left without one.
 
-    SPC 3.0.0 resolves a bundled text, declared as `@/name.txt`, to a path inside
+    SPC 3.0.1 resolves a bundled text, declared as `@/name.txt`, to a path inside
     its phar that it then treats as relative, so it skips the text with a warning.
     """
     directory = workspace / "buildroot/license"

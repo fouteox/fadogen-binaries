@@ -122,19 +122,18 @@ concurrency group, described with the
   set, and a failed source never falls back to a prebuilt library. Only build
   tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
   into the workspace from its recipes.
-  A fix SPC has merged but not yet released reaches the build through
-  `spc.fixes` in `php.json`. Its `sources` pin the release of each library whose
-  SPC recipe resolves an older one: the plan hashes the archive, SPC downloads it
-  from that URL like php-src wherever the target links the library, and the lock
-  records the pinned version, which the stale report reads. A recipe whose build must change too has a class in
-  `.github/config/spc-registry`, a registry every SPC command loads after SPC's
-  own through `SPC_REGISTRIES`. SPC 3.0.0 takes only builds from it: every
-  download is settled before an outside registry loads. `spc.fixes.release` names
-  the SPC release the fixes were written for: the plan refuses another, so
-  raising `spc.version` means removing each fix the new release ships, then
-  `spc.fixes` and the registry once none is left. For SPC 3.0.0 they pin ICU
-  79.1, unixODBC 2.3.14 and SQLite 3.55.0, build SQLite with the autosetup
-  arguments of SPC's v3 branch, and build ICU on macOS without the link time
+  A fix SPC has not released reaches the build through `spc.fixes` in
+  `php.json`. Its `sources` pin the release of each library whose SPC recipe
+  resolves an older one: the plan hashes the archive, SPC downloads it from that
+  URL like php-src wherever the target links the library, and the lock records
+  the pinned version, which the stale report reads. A recipe whose build must
+  change too has a class in `.github/config/spc-registry`, a registry every SPC
+  command loads after SPC's own through `SPC_REGISTRIES`. SPC 3.0.1 takes only
+  builds from it: every download is settled before an outside registry loads.
+  `spc.fixes.release` names the SPC release the fixes were written for: the plan
+  refuses another, so raising `spc.version` means removing each fix the new
+  release ships, then `spc.fixes` and the registry once none is left. For SPC
+  3.0.1 they pin no source and only build ICU on macOS without the link time
   optimization its `runConfigureICU` turns on there: a PHP linked against that
   bitcode stops exporting the functions Xdebug looks up when it loads.
   Preparation runs the doctor, then the downloads, then reads SPC's download lock,
@@ -170,7 +169,9 @@ concurrency group, described with the
   version the target's published package lists in its `sources`, and fails, naming
   both versions, when the new one is older: a lagging mirror, an SPC pattern that
   falls back to an older release, as ICU 77 stood in for 79, or an SPC release that
-  pins lower. Git artifacts carry no comparable version and are left out. A wanted
+  pins lower. Git artifacts carry no comparable version and are left out, and so is
+  an artifact the published package took from Git, such as libaom before SPC 3.0.1
+  built its releases instead of its main branch. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
   A new PHP branch also ships before every extension compiles on it. `incompatible`
@@ -204,7 +205,7 @@ concurrency group, described with the
   x86-64-v2 and Cortex-A53 for ARMv8.0. Its executables may need only the C runtime
   libraries of the system allowlist; any other dynamic library fails the build.
   Each package ships the license texts of PHP and every artifact linked into it.
-  SPC 3.0.0 skips the texts it bundles itself, so the plan also pins SPC's source
+  SPC 3.0.1 skips the texts it bundles itself, so the plan also pins SPC's source
   archive at the same tag, and the build copies those texts from it. An artifact
   left without a license text fails the build.
   Every source artifact also needs a license: the one SPC declares, or, where SPC
