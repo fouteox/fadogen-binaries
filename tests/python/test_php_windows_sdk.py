@@ -7,10 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / ".github/scripts"))
+from native_packages.common import read_json
 from runtime_packages.php import (
     extract_tarball,
     patch_simd_shims,
+    php_targets,
     unpack_windows_deps,
     windows_sdk_frankenphp_package,
     windows_sdk_package,
@@ -245,3 +248,11 @@ class WindowsSdkFrankenphpTests(unittest.TestCase):
             windows_sdk_frankenphp_package(
                 php, {"minimum": "1.14.0"}, {"frankenphp": "1.13.0", "go": go}, cache
             )
+
+
+class PhpTargetTests(unittest.TestCase):
+    def test_an_emulated_service_target_gets_no_php_of_its_own(self):
+        services = read_json(ROOT / ".github/config/services.json")["targets"]
+        targets = php_targets(read_json(ROOT / ".github/config/php.json"), services)
+        windows = [(row["arch"], row.get("engine")) for row in targets if row["os"] == "windows"]
+        self.assertEqual(windows, [("x86_64", "vendor"), ("arm64", "sdk")])

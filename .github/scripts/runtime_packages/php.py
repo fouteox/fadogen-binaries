@@ -325,6 +325,19 @@ def windows_dlls(windows, branches, releases, *, thread_safe=False):
     return dlls
 
 
+def php_targets(config, targets):
+    """The targets PHP builds for: the service targets, then php.json's SDK targets.
+
+    An emulated service target serves another architecture's archives, while
+    an SDK target compiles PHP for the architecture itself.
+    """
+    targets = [target for target in targets if not target.get("emulated")]
+    sdk = config.get("windows_sdk")
+    if sdk:
+        targets = [*targets, *({**target, "engine": "sdk"} for target in sdk["targets"])]
+    return targets
+
+
 def php_plan(config, targets, cache):
     branches = supported_branches(
         get_json("https://www.php.net/releases/index.php?json"), config["supported"]
@@ -338,9 +351,8 @@ def php_plan(config, targets, cache):
     xdebug_branches = shipped_branches(
         "Xdebug", {major: supports_branch(xdebug_php, major) for major in branches}
     )
+    targets = php_targets(config, targets)
     sdk = config.get("windows_sdk")
-    if sdk:
-        targets = [*targets, *({**target, "engine": "sdk"} for target in sdk["targets"])]
     if any(target["os"] == "windows" for target in targets):
         pecl = {"xdebug": (xdebug, xdebug_branches), "redis": (redis, branches)}
         dlls = windows_dlls(windows, branches, pecl)
