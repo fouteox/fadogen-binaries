@@ -40,7 +40,8 @@ as unavailable, being either unreleased or misconfigured.
 The service matrix drops Intel Macs. Fadogen's intended macOS baseline is 27;
 packaging currently uses the standard ARM64 macOS 26 runner and selects an older
 compatible bottle where available. Linux qualification uses Ubuntu 24.04 on both
-architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
+architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI, and a
+Windows Arm64 runner for its Arm64 build.
 
 ## Other runtimes
 
@@ -51,9 +52,9 @@ architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
 | Typesense | Official macOS/Linux archives, with the GPL-3.0 text of the release tag, the license files of the libraries its `WORKSPACE` links and the license texts of the third-party files its server compiles from its own tree | Health, version, collection indexing, search after restart |
 | sshpass | Homebrew macOS ARM64 bottle | Version and controlling-terminal password exchange |
 | Reverb | Committed source and Composer lock from [`fouteox/fadogen-reverb`](https://github.com/fouteox/fadogen-reverb) | WebSocket upgrade, subscription, signed event broadcast, restart |
-| vp | npm platform packages of [vite-plus](https://github.com/voidzero-dev/vite-plus), checked against npm's SHA-512, with the MIT text of the release tag, on Windows x64 too | Self-setup probe, self-setup into a fresh home, version of the installed command |
-| PHP | Pinned stable static-php-cli on Unix; official NTS x64 ZIP on Windows | CLI and FPM/CGI requests, extensions, SQLite persistence, Intl, Sodium, GD, Xdebug |
-| FrankenPHP | static-php-cli's `frankenphp` target on PHP's plan, thread safe, without ext-imap, which SPC refuses there, nor Mercure and Vulcain, under the AGPL, on macOS and Linux. On Windows, Go builds FrankenPHP's source as its own Windows release does, against the official TS x64 ZIP and devel pack of the PHP package's version, with the TS PECL DLLs and the Brotli and pthreads DLLs of vcpkg. Both carry the license texts of Go and its modules | Release and PHP version, the release Octane reads from `build-info`, the PHP extension probe, a worker keeping its state, the modules of the branch's PHP |
+| vp | npm platform packages of [vite-plus](https://github.com/voidzero-dev/vite-plus), checked against npm's SHA-512, with the MIT text of the release tag, on Windows x64 and Arm64 too | Self-setup probe, self-setup into a fresh home, version of the installed command |
+| PHP | Pinned stable static-php-cli on Unix; official NTS x64 ZIP on Windows x64; on Windows Arm64, which windows.php.net does not build, the same release compiled with the PHP SDK against the Arm64 dependency series of windows.php.net, with Redis and Xdebug, and every EXE and DLL checked to be Arm64 | CLI and FPM/CGI requests, extensions, SQLite persistence, Intl, Sodium, GD, Xdebug |
+| FrankenPHP | static-php-cli's `frankenphp` target on PHP's plan, thread safe, without ext-imap, which SPC refuses there, nor Mercure and Vulcain, under the AGPL, on macOS and Linux. On Windows, Go builds FrankenPHP's source as its own Windows release does, against the official TS x64 ZIP and devel pack of the PHP package's version, with the TS PECL DLLs and the Brotli and pthreads DLLs of vcpkg. On Windows Arm64 the job first compiles that TS PHP from the PHP package's sources. Both carry the license texts of Go and its modules | Release and PHP version, the release Octane reads from `build-info`, the PHP extension probe, a worker keeping its state, the modules of the branch's PHP |
 
 `.github/config/runtimes.json` selects utilities; `.github/config/php.json` selects
 maintained PHP branches, extensions and the exact SPC release with upstream
