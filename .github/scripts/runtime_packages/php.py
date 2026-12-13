@@ -497,6 +497,9 @@ def php_plan(config, targets, cache):
                     package, config["frankenphp"], {"frankenphp": frankenphp_release, "go": go_arm64}, cache
                 )
                 packages.append(planned(frankenphp))
+    identities = [package["id"] for package in packages]
+    if len(set(identities)) != len(identities):
+        raise ValueError("Two PHP packages share an identity: two targets build the same platform")
     return {"packages": packages, "supported": branches, "tools": ["php", "frankenphp"]}
 
 
