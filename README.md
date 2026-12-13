@@ -16,6 +16,11 @@ packager and publisher; PHP reuses its verification and publication workflow.
 | Redis | 8 | Homebrew | Homebrew | Existing community source |
 | Valkey | 9 | Homebrew | Homebrew | Unavailable |
 
+Windows Arm64 has its own catalogue, `metadata-services-windows-arm64.json`, which
+serves the Windows x86_64 archive of each service, every entry marked `"emulated":
+true`: no upstream builds these servers for Windows Arm64, and Windows on Arm runs
+the x64 builds under emulation.
+
 `.github/config/services.json` is the catalogue. The resolver picks the highest
 published formula within each configured major: MySQL 8 can resolve to `mysql@8.4`
 even when the unversioned formula has moved to a different major. Missing bottles

@@ -85,6 +85,10 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                 if service in target.get("exclude", []):
                     continue
                 package = {key: target[key] for key in ["os", "arch", "runner", "engine"]}
+                if target.get("emulated"):
+                    # No upstream builds the target: it serves the x64 archive, which
+                    # Windows on Arm runs under emulation, and the catalogue says so.
+                    package["emulated"] = True
                 package.update(
                     service=service,
                     major=major,

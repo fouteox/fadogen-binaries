@@ -9,7 +9,7 @@ from datetime import date
 from .homebrew import homebrew_date
 
 LABEL = "end-of-life"
-RECORD = ["latest", "sha256", "filename", "deps"]
+RECORD = ["latest", "sha256", "filename", "deps", "emulated"]
 DATES = ["deprecationDate", "disableDate"]
 
 
