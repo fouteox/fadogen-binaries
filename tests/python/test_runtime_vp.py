@@ -130,9 +130,11 @@ class PlanTests(unittest.TestCase):
                 ("darwin", "arm64", "macos-26"),
                 ("linux", "arm64", "ubuntu-24.04-arm"),
                 ("linux", "x86_64", "ubuntu-24.04"),
+                ("windows", "arm64", "windows-11-arm"),
                 ("windows", "x86_64", "windows-2025"),
             ],
         )
+        self.assertIn("vite-plus-cli-win32-arm64-msvc-1.9.0.tgz", packages[-2]["components"][0]["url"])
         windows = packages[-1]
         self.assertEqual((windows["engine"], windows["version"], windows["major"]), ("npm", "1.9.0", "1"))
         binary, notice = windows["components"]

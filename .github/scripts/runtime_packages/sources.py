@@ -44,6 +44,7 @@ VP_PLATFORMS = {
     ("darwin", "arm64"): "darwin-arm64",
     ("linux", "arm64"): "linux-arm64-gnu",
     ("linux", "x86_64"): "linux-x64-gnu",
+    ("windows", "arm64"): "win32-arm64-msvc",
     ("windows", "x86_64"): "win32-x64-msvc",
 }
 

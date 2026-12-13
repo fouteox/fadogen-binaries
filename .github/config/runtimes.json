@@ -7,6 +7,7 @@
     {"os": "linux", "arch": "x86_64", "runner": "ubuntu-24.04", "tags": ["x86_64_linux"]}
   ],
   "windows_targets": [
+    {"os": "windows", "arch": "arm64", "runner": "windows-11-arm"},
     {"os": "windows", "arch": "x86_64", "runner": "windows-2025"}
   ],
   "reverb_repository": "fouteox/fadogen-reverb",
