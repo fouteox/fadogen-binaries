@@ -843,6 +843,10 @@ class DowngradeTests(unittest.TestCase):
             with self.subTest(version=version, published=published):
                 self.check(version, published)
         self.check("dev-main+073dd79", {"version": "dev-main+ffffff0"}, git=True)
+        # A recipe that moves from a branch to releases, as libaom did in SPC 3.0.1.
+        self.check("3.15.3", {"version": "dev-main+41abf48"})
+        with self.assertRaisesRegex(ValueError, "Cannot order icu"):
+            self.check("3.15.3", {"version": "dev-main"})
 
 
 if __name__ == "__main__":

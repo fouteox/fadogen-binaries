@@ -169,7 +169,9 @@ concurrency group, described with the
   version the target's published package lists in its `sources`, and fails, naming
   both versions, when the new one is older: a lagging mirror, an SPC pattern that
   falls back to an older release, as ICU 77 stood in for 79, or an SPC release that
-  pins lower. Git artifacts carry no comparable version and are left out. A wanted
+  pins lower. Git artifacts carry no comparable version and are left out, and so is
+  an artifact the published package took from Git, such as libaom before SPC 3.0.1
+  built its releases instead of its main branch. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
   A new PHP branch also ships before every extension compiles on it. `incompatible`

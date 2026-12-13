@@ -84,6 +84,9 @@ VERSION = re.compile(
 )
 PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
 
+# How SPC locks the version of an artifact it cloned: the branch, then the commit.
+GIT_SNAPSHOT = re.compile(r"dev-.+\+[0-9a-f]{7,40}")
+
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
@@ -1124,7 +1127,8 @@ def version_key(version):
 def check_downgrades(package, lock, sources, published):
     """Refuse an artifact older than the one the target's published package was built from.
 
-    Git artifacts carry no comparable version. A downgrade passes only when
+    Git artifacts carry no comparable version, whether SPC clones the artifact
+    now or cloned it for the published package. A downgrade passes only when
     `downgrades` in php.json names the artifact with that exact version.
     """
     git = {name for name, _, _, entry in lock if entry.get("cache_type") == "git"}
@@ -1136,6 +1140,8 @@ def check_downgrades(package, lock, sources, published):
     for source in sources:
         name, version = source["name"], source["version"]
         if source["kind"] != "source" or name in git or version is None or name not in previous:
+            continue
+        if GIT_SNAPSHOT.fullmatch(previous[name]):
             continue
         if version == previous[name] or package["downgrades"].get(name) == version:
             continue
