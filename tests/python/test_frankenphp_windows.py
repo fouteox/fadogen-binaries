@@ -303,6 +303,20 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
         ):
             visual_studio_llvm()
 
+    def test_an_arm64_build_takes_the_arm64_hosted_llvm_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            installation = Path(temporary)
+            for directory in ["VC/Tools/Llvm/x64/bin", "VC/Tools/Llvm/ARM64/bin"]:
+                (installation / directory).mkdir(parents=True)
+                for tool in ["clang.exe", "lld-link.exe", "llvm-ar.exe"]:
+                    (installation / directory / tool).touch()
+            with (
+                patch.dict(os.environ, {"ProgramFiles(x86)": temporary}),
+                patch("runtime_packages.php.run", return_value=f"{installation}\r\n"),
+            ):
+                self.assertEqual(visual_studio_llvm("arm64"), installation / "VC/Tools/Llvm/ARM64/bin")
+                self.assertEqual(visual_studio_llvm(), installation / "VC/Tools/Llvm/x64/bin")
+
     def test_the_call_stack_header_of_php_8_3_gets_the_intrinsics_php_8_4_includes(self):
         php83 = (
             '#ifndef ZEND_CALL_STACK_H\r\n#include "zend.h"\r\n#include "zend_portability.h"\r\n'

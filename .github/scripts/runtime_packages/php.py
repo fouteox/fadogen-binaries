@@ -346,7 +346,10 @@ def php_plan(config, targets, cache):
         dlls = windows_dlls(windows, branches, pecl)
         thread_safe_dlls = windows_dlls(windows, branches, pecl, thread_safe=True)
         frankenphp_release = stable_release(get_json(FRANKENPHP_LATEST))
-        go = go_release(get_json("https://go.dev/dl/?mode=json"))
+        go_releases = get_json("https://go.dev/dl/?mode=json")
+        go = go_release(go_releases)
+        # An Arm64 build compiles natively on its runner, with Go's own Arm64 toolchain.
+        go_arm64 = go_release(go_releases, "arm64")
     spc_version = config["spc"]["version"]
     fixed_sources = [
         {"name": name, "artifact": name, "fix": True, "version": row["version"], **cache.source(row["url"])}
@@ -475,6 +478,11 @@ def php_plan(config, targets, cache):
                     config["frankenphp"],
                     {"frankenphp": frankenphp_release, "go": go, "dlls": thread_safe_dlls[major]},
                     cache,
+                )
+                packages.append(planned(frankenphp))
+            elif package["engine"] == "sdk":
+                frankenphp = windows_sdk_frankenphp_package(
+                    package, config["frankenphp"], {"frankenphp": frankenphp_release, "go": go_arm64}, cache
                 )
                 packages.append(planned(frankenphp))
     return {"packages": packages, "supported": branches, "tools": ["php", "frankenphp"]}
@@ -622,6 +630,39 @@ def windows_frankenphp_package(php, windows, frankenphp, sources, cache):
                 {"name": name, "version": version, **cache.source(url)}
                 for name, (version, url) in dlls.items()
             ),
+            {
+                "name": "frankenphp",
+                "version": release,
+                **cache.source(FRANKENPHP_SOURCE.format(version=release)),
+            },
+            sources["go"],
+            {"name": "recipe", "sha256": digest({"tags": FRANKENPHP_WINDOWS_TAGS})},
+        ],
+    }
+
+
+def windows_sdk_frankenphp_package(php, frankenphp, sources, cache):
+    """The FrankenPHP of a branch on a Windows target its PHP is compiled for.
+
+    The build compiles the thread-safe PHP from the same sources, dependency
+    ZIPs and PECL releases as the PHP package, then FrankenPHP against it, so
+    both carry the same version and extensions. `sources` holds the FrankenPHP
+    release and the Go toolchain of the target's architecture.
+    """
+    release = sources["frankenphp"]
+    if not isinstance(frankenphp.get("minimum"), str) or version_key(frankenphp["minimum"]) is None:
+        raise ValueError("php.json describes no valid FrankenPHP build")
+    if version_key(release) is None or version_key(release) < version_key(frankenphp["minimum"]):
+        raise ValueError(f"FrankenPHP {release} is older than the floor {frankenphp['minimum']}")
+    package = {
+        key: value for key, value in php.items() if key not in ["deps", "id", "filename", "components"]
+    }
+    return package | {
+        "service": "frankenphp",
+        "frankenphp": release,
+        "without": [],
+        "components": [
+            *php["components"],
             {
                 "name": "frankenphp",
                 "version": release,
@@ -1738,21 +1779,14 @@ def unpack_windows_deps(package, sources, deps):
     return {name: pinned[name]["sha256"] for name in sorted(pinned)}
 
 
-def build_windows_sdk(package, workspace, output, cache):
-    """Build the non-thread-safe PHP of a Windows target from source with the PHP SDK.
+def sdk_snapshot(package, sources, work, *, thread_safe):
+    """Compile a PHP release with the PHP SDK, and return what `nmake snap` wrote.
 
     `nmake snap` writes the ZIP windows.php.net would publish, with the DLLs of
-    the dependencies, and a second ZIP with the PECL extensions, which the
-    package adds to its `ext` directory as the x64 package adds the DLLs it
-    downloads.
+    the dependencies, a second ZIP with the PECL extensions, and the devel
+    pack. Returns their paths, keyed `php`, `pecl` and `devel`, the number of
+    SIMD guards patched and the checksum of each dependency ZIP.
     """
-    output = Path(output).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    downloader = Downloader(cache)
-    sources = {item["name"]: downloader.fetch(item["url"], item["sha256"]) for item in package["components"]}
-    work = Path(workspace).resolve() / f"sdk-{package['id']}"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
     sdk = single_directory(extract_windows_zip(sources["php-sdk"], work / "sdk"))
     source = extract_windows_zip(sources["php-src"], work / "src")
     if not (source / "buildconf.bat").is_file():
@@ -1777,7 +1811,10 @@ def build_windows_sdk(package, workspace, output, cache):
         "--without-analyzer",
         # PHP 8.4 and older build COM support into php8.dll unless asked for its DLL.
         "--enable-com-dotnet=shared",
-        "--disable-zts",
+        "--enable-zts" if thread_safe else "--disable-zts",
+        # PHP 8.4 and later leave the JIT out on Windows Arm64. PHP 8.3 builds it,
+        # and its thread-safe build then calls __readgsqword, which only x64 has.
+        *(["--disable-opcache-jit"] if arch == "arm64" else []),
         "--disable-test-ini",
         f"--enable-object-out-dir={objects}",
         f"--with-php-build={deps}",
@@ -1814,26 +1851,57 @@ def build_windows_sdk(package, workspace, output, cache):
         ],
         check=True,
     )
-    release = objects / "Release"
-    flavor = f"nts-Win32-{package['abi']}-{arch}"
-    built = release / f"php-{package['version']}-{flavor}.zip"
-    pecl_zip = release / f"pecl-{package['version']}-{flavor}.zip"
-    if not built.is_file() or (extensions and not pecl_zip.is_file()):
-        raise ValueError("nmake snap wrote no PHP or PECL ZIP")
+    release = objects / ("Release_TS" if thread_safe else "Release")
+    flavor = f"{'' if thread_safe else 'nts-'}Win32-{package['abi']}-{arch}"
+    built = {
+        "php": release / f"php-{package['version']}-{flavor}.zip",
+        "pecl": release / f"pecl-{package['version']}-{flavor}.zip",
+        "devel": release / f"php-devel-pack-{package['version']}-{flavor}.zip",
+    }
+    if (
+        not built["php"].is_file()
+        or not built["devel"].is_file()
+        or (extensions and not built["pecl"].is_file())
+    ):
+        raise ValueError("nmake snap wrote no PHP, devel or PECL ZIP")
+    return built, guards, dependencies
+
+
+def copy_snapshot_pecl_dlls(package, pecl_zip, extensions):
+    """Copy the DLL of each PECL extension the package names from the PECL ZIP of `nmake snap`."""
+    names = [name for name in PECL_DLLS if name in package]
+    if not names:
+        return
+    with zipfile.ZipFile(pecl_zip) as archive:
+        members = {Path(name).name: name for name in archive.namelist()}
+        for name in names:
+            dll = f"php_{name}.dll"
+            if dll not in members:
+                raise ValueError(f"The PECL build holds no {dll}")
+            (extensions / dll).write_bytes(archive.read(members[dll]))
+
+
+def build_windows_sdk(package, workspace, output, cache):
+    """Build the non-thread-safe PHP of a Windows target from source with the PHP SDK.
+
+    The package adds the PECL DLLs of the build to its `ext` directory, as the
+    x64 package adds the DLLs it downloads.
+    """
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    downloader = Downloader(cache)
+    sources = {item["name"]: downloader.fetch(item["url"], item["sha256"]) for item in package["components"]}
+    work = Path(workspace).resolve() / f"sdk-{package['id']}"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    built, guards, dependencies = sdk_snapshot(package, sources, work, thread_safe=False)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
-        root = extract_windows_zip(built, Path(temporary) / f"php-{package['version']}")
+        root = extract_windows_zip(built["php"], Path(temporary) / f"php-{package['version']}")
         if not (root / "php.exe").is_file() or not (root / "php-cgi.exe").is_file():
             raise ValueError("The Windows PHP build is missing CLI or CGI")
         (root / "php.exe").rename(root / "php-cli.exe")
         shutil.rmtree(root / "dev", ignore_errors=True)
-        if extensions:
-            with zipfile.ZipFile(pecl_zip) as archive:
-                names = {Path(name).name: name for name in archive.namelist()}
-                for extension in extensions:
-                    dll = f"php_{extension}.dll"
-                    if dll not in names:
-                        raise ValueError(f"The PECL build holds no {dll}")
-                    (root / "ext" / dll).write_bytes(archive.read(names[dll]))
+        copy_snapshot_pecl_dlls(package, built["pecl"], root / "ext")
         provenance = {"recipe_commit": recipe_commit(), "simd_guards": guards, "dependencies": dependencies}
         write_json(root / "PROVENANCE.json", package | provenance)
         archive = output / package["filename"]
@@ -1874,12 +1942,17 @@ def prune_thread_safe_tree(root):
 # The tools the build calls from the LLVM of Visual Studio.
 LLVM_TOOLS = ("clang.exe", "lld-link.exe", "llvm-ar.exe")
 # x64/bin holds the LLVM that Visual Studio builds for an x64 host, bin the one
-# FrankenPHP's own workflow takes from Visual Studio 2022.
-LLVM_DIRECTORIES = ("VC/Tools/Llvm/x64/bin", "VC/Tools/Llvm/bin")
+# FrankenPHP's own workflow takes from Visual Studio 2022. ARM64/bin holds the
+# LLVM of an Arm64 host, whose clang targets Arm64 Windows by default.
+LLVM_DIRECTORIES = {
+    "x86_64": ("VC/Tools/Llvm/x64/bin", "VC/Tools/Llvm/bin"),
+    "arm64": ("VC/Tools/Llvm/ARM64/bin",),
+}
+VCPKG_TRIPLETS = {"x86_64": "x64-windows", "arm64": "arm64-windows"}
 
 
-def visual_studio_llvm():
-    """The clang and lld of Visual Studio, those FrankenPHP's own Windows build uses."""
+def visual_studio_llvm(arch="x86_64"):
+    """The clang and lld of Visual Studio for an `arch` host, those FrankenPHP's own Windows build uses."""
     vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
     installation = run(
         [
@@ -1895,13 +1968,13 @@ def visual_studio_llvm():
     ).strip()
     if not installation:
         raise ValueError("No Visual Studio installation has the clang component")
-    for directory in LLVM_DIRECTORIES:
+    for directory in LLVM_DIRECTORIES[arch]:
         llvm = Path(installation) / directory
         if all((llvm / tool).is_file() for tool in LLVM_TOOLS):
             return llvm
     raise ValueError(
         f"Visual Studio at {installation} has no directory with {', '.join(LLVM_TOOLS)}"
-        f" among {', '.join(LLVM_DIRECTORIES)}"
+        f" among {', '.join(LLVM_DIRECTORIES[arch])}"
     )
 
 
@@ -1916,7 +1989,7 @@ def vcpkg_ports(manifest):
     return baseline, ports
 
 
-def vcpkg_libraries(source, root):
+def vcpkg_libraries(source, root, triplet="x64-windows"):
     """Install the ports of FrankenPHP's vcpkg manifest, and pkgconf, from vcpkg at its baseline.
 
     cgo asks pkg-config for the flags of Brotli. The runner's own pkg-config is
@@ -1938,7 +2011,7 @@ def vcpkg_libraries(source, root):
                 "install",
                 f"--vcpkg-root={root}",
                 f"--x-install-root={tree}",
-                "--triplet=x64-windows",
+                f"--triplet={triplet}",
                 "--disable-metrics",
                 *names,
             ],
@@ -1946,7 +2019,7 @@ def vcpkg_libraries(source, root):
             check=True,
             env=env,
         )
-    return root / "installed/x64-windows", ports, root / "tools/x64-windows/tools/pkgconf/pkgconf.exe"
+    return root / "installed" / triplet, ports, root / "tools" / triplet / "tools/pkgconf/pkgconf.exe"
 
 
 # The include PHP 8.4 added to zend_call_stack.h, after zend_portability.h.
@@ -2114,6 +2187,15 @@ def build_windows_frankenphp(package, workspace, output, cache):
         for item in package["components"]
         if "url" in item
     }
+    provenance = {}
+    pecl_zip = None
+    if package["engine"] == "sdk":
+        # No thread-safe PHP is published for the target: the build compiles it first.
+        (work / "php").mkdir()
+        built, guards, dependencies = sdk_snapshot(package, sources, work / "php", thread_safe=True)
+        sources |= {"php": built["php"], "php-devel": built["devel"]}
+        pecl_zip = built["pecl"]
+        provenance = {"simd_guards": guards, "dependencies": dependencies}
     devel = single_directory(extract_windows_zip(sources["php-devel"], work / "devel"))
     declare_call_stack_intrinsic(devel)
     declare_vectorcall_for_clang(devel)
@@ -2121,9 +2203,9 @@ def build_windows_frankenphp(package, workspace, output, cache):
         compressed.extractall(work / "source", filter="data")
     source = single_directory(work / "source")
     goroot = single_directory(extract_windows_zip(sources["go"], work / "go"))
-    llvm = visual_studio_llvm()
+    llvm = visual_studio_llvm(package["arch"])
     print(f"FrankenPHP compiles with the LLVM in {llvm}", flush=True)
-    libraries, ports, pkg_config = vcpkg_libraries(source, work / "vcpkg")
+    libraries, ports, pkg_config = vcpkg_libraries(source, work / "vcpkg", VCPKG_TRIPLETS[package["arch"]])
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = extract_windows_zip(sources["php"], Path(temporary) / "frankenphp")
         link = work / "link"
@@ -2132,7 +2214,10 @@ def build_windows_frankenphp(package, workspace, output, cache):
         strip_cli_objects(llvm, link / "php8embed.lib")
         leave_tls_cache_to_embed(source, link / "php8embed.lib")
         prune_thread_safe_tree(root)
-        add_pecl_dlls(root / "ext", sources)
+        if pecl_zip is None:
+            add_pecl_dlls(root / "ext", sources)
+        else:
+            copy_snapshot_pecl_dlls(package, pecl_zip, root / "ext")
         toolchain = {"goroot": goroot, "gopath": work / "gopath", "llvm": llvm, "pkg_config": pkg_config}
         binary = work / "frankenphp.exe"
         subprocess.run(
@@ -2154,7 +2239,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
             (licenses / port).mkdir()
             shutil.copyfile(Path(libraries, "share", port, "copyright"), licenses / port / "copyright")
         go_module_licenses(goroot, work / "gopath/pkg/mod", root / "frankenphp.exe", licenses / "go")
-        write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
+        write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()} | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root, archive)
     return finish_archive(package, archive)
