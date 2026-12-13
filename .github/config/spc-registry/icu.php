@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-// The macOS build of ICU from static-php-cli 3.0.0, static-php-cli's code under
+// The macOS build of ICU from static-php-cli 3.0.1, static-php-cli's code under
 // the MIT license, Copyright (c) 2022-2023 Jerry Ma, with link time optimization
 // turned off. runConfigureICU of ICU 79 compiles MacOSX with -flto, and a PHP
 // linked against that bitcode no longer exports the PHP functions a shared

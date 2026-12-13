@@ -2,8 +2,7 @@
   "name": "fadogen",
   "package": {
     "classes": {
-      "Fadogen\\SpcRegistry\\icu": "icu.php",
-      "Fadogen\\SpcRegistry\\sqlite": "sqlite.php"
+      "Fadogen\\SpcRegistry\\icu": "icu.php"
     }
   }
 }
