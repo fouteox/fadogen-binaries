@@ -12,7 +12,7 @@ packager and publisher; PHP reuses its verification and publication workflow.
 | --- | --- | --- | --- | --- |
 | MariaDB | 10, 11, 12 | Homebrew | Homebrew | MariaDB archive |
 | MySQL | 8, 9 | Homebrew | Homebrew | Oracle archive |
-| PostgreSQL | 14-19 | Homebrew | Homebrew | EnterpriseDB archive |
+| PostgreSQL | 15-19 | Homebrew | Homebrew | EnterpriseDB archive |
 | Redis | 8 | Homebrew | Homebrew | Existing community source |
 | Valkey | 9 | Homebrew | Homebrew | Unavailable |
 
