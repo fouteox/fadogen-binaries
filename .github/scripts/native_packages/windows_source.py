@@ -591,6 +591,12 @@ def build_mariadb(package, work, cache):
     [archive] = sorted(build.glob(f"mariadb-{version}-win*.zip"))
     unpacked = extract_zip(archive, work / "package")
     [root] = [path for path in unpacked.iterdir() if path.is_dir()]
+    # MariaDB's own x64 archive holds neither its test suite nor the debug
+    # symbols of the build, which more than double the archive.
+    for folder in ["mariadb-test", "mysql-test", "sql-bench"]:
+        shutil.rmtree(root / folder, ignore_errors=True)
+    for symbols in root.rglob("*.pdb"):
+        symbols.unlink()
     notices = root / "licenses"
     notices.mkdir(exist_ok=True)
     shutil.copy2(source / "COPYING", notices / "mariadb.txt")
