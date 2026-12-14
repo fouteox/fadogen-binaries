@@ -80,6 +80,7 @@ def merge_results(metadata, results, packages):
             "sha256": result["sha256"],
             "filename": result["filename"],
             "deps": result["deps"],
+            **({"emulated": True} if package.get("emulated") else {}),
         }
         seen.add(key)
     return merged

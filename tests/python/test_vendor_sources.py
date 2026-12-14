@@ -13,6 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from native_packages.common import read_json, write_json
 from native_packages.homebrew import Unavailable
+from native_packages.planning import archive_name, merge_results
 from native_packages.vendor import REDIS_RELEASES, VendorSources, _request, build_windows, vendor_source
 from test_planning import formula
 
@@ -86,7 +87,7 @@ class WindowsPlanTests(unittest.TestCase):
         write_json(self.directory / "api/redis.json", formula("redis", "8.12.0"))
         (self.directory / "metadata").mkdir()
 
-    def plan(self, resolver):
+    def plan(self, resolver, arch="x86_64"):
         arguments = cli.parser().parse_args(
             [
                 "plan",
@@ -100,6 +101,8 @@ class WindowsPlanTests(unittest.TestCase):
                 "redis",
                 "--os",
                 "windows",
+                "--arch",
+                arch,
             ]
         )
         self.hashed = []
@@ -142,6 +145,21 @@ class WindowsPlanTests(unittest.TestCase):
             {"redis": {"8": {"latest": "8.10.3", "deps": package["deps"]}}},
         )
         self.assertEqual(self.plan(resolver)["selected"], [])
+
+    def test_windows_arm64_serves_the_x64_archive_marked_as_emulated(self):
+        resolver = sources({url("redis", "8.12.0")}, ["8.12.0"])
+        x64 = self.plan(resolver)["packages"][0]
+        [package] = self.plan(resolver, "arm64")["packages"]
+        self.assertTrue(package["emulated"])
+        self.assertNotIn("emulated", x64)
+        self.assertEqual(package["source"], x64["source"])
+        self.assertEqual(package["id"], "redis-8-windows-arm64")
+        self.assertTrue(package["filename"].endswith("-windows-arm64.zip"))
+        self.assertNotEqual(package["deps"], x64["deps"])
+        receipt = package | {"sha256": "a" * 64, "verified_sha256": "a" * 64}
+        receipt["filename"] = archive_name(package, receipt["sha256"])
+        entry = merge_results({}, [receipt], [package])["windows-arm64"]["redis"]["8"]
+        self.assertTrue(entry["emulated"])
 
     def test_missing_vendor_major_is_reported_as_unavailable(self):
         document = self.plan(sources(set()))

@@ -29,6 +29,16 @@
         "postgresql": "PostgreSQL",
         "redis": "AGPL-3.0-only"
       }
+    },
+    {
+      "os": "windows", "arch": "arm64", "runner": "ubuntu-24.04",
+      "engine": "vendor", "exclude": ["valkey"], "emulated": true,
+      "licenses": {
+        "mariadb": "GPL-2.0-only",
+        "mysql": "GPL-2.0-only WITH Universal-FOSS-exception-1.0",
+        "postgresql": "PostgreSQL",
+        "redis": "AGPL-3.0-only"
+      }
     }
   ]
 }
