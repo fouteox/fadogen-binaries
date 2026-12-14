@@ -21,6 +21,7 @@ from native_packages.windows_source import (
     VCPKG_PORTS,
     build_tools,
     imported_libraries,
+    mysql_test_failures,
     packager_digest,
     parser_outputs,
     port_licenses,
@@ -298,6 +299,31 @@ class ParserTests(unittest.TestCase):
     def test_a_build_without_parsers_is_refused(self):
         with self.assertRaises(ValueError):
             parser_outputs([], Path("/b"))
+
+
+class MysqlTestRunTests(unittest.TestCase):
+    REPORT = """main.alter_table                         w1 [ pass ]    120
+main.alter_table-big                     [ skipped ]  Test needs --big-test
+main.mysql_client_test_comp              w3 [ fail ]
+main.mysqldump-system 'win'              w1 [ pass ]    632
+main.mysql_client_test_comp              w3 [ retry-pass ]  36207
+main.flaky                               w2 [ fail ]
+main.flaky                               w2 [ retry-fail ]
+Completed: Failed 3/4 tests, 75.00% were successful.
+"""
+
+    def test_a_test_whose_last_attempt_failed_fails_and_a_retry_pass_does_not(self):
+        self.assertEqual(mysql_test_failures(self.REPORT), ["main.flaky"])
+
+    def test_a_run_without_its_summary_fails(self):
+        with self.assertRaises(ValueError):
+            mysql_test_failures(self.REPORT.replace("Completed:", "Aborted:"))
+
+    def test_a_run_that_passed_nothing_fails(self):
+        with self.assertRaises(ValueError):
+            mysql_test_failures(
+                "main.a  [ skipped ]  Requires debug build\nCompleted: All 0 tests were successful.\n"
+            )
 
 
 class BuildToolTests(unittest.TestCase):

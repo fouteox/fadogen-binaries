@@ -482,6 +482,55 @@ MARIADB_CONFIGURATION = "RelWithDebInfo"
 MARIADB_SUITES = ["main"]
 
 
+MTR_RESULT = re.compile(
+    r"^(\S+(?: '[^']*')?)\s+(?:w\d+\s+)?\[ (pass|fail|retry-pass|retry-fail|skipped|disabled) \]"
+)
+
+
+def mysql_test_failures(output):
+    """The tests whose last attempt failed, from mysql-test-run's report.
+
+    mysql-test-run retries a failing test and exits non-zero when any attempt
+    failed, even one its retry passed. A test fails here only when its last
+    attempt did. A report without its summary line is a failure of the run itself.
+    """
+    if not re.search(r"^Completed: ", output, re.MULTILINE):
+        raise ValueError("mysql-test-run ended without its summary")
+    last = {}
+    for line in output.splitlines():
+        match = MTR_RESULT.match(line)
+        if match:
+            last[match[1]] = match[2]
+    if not any(result in {"pass", "retry-pass"} for result in last.values()):
+        raise ValueError("mysql-test-run passed no test")
+    return sorted(name for name, result in last.items() if result in {"fail", "retry-fail"})
+
+
+def run_mysql_tests(arguments, **kwargs):
+    print("+ " + " ".join(str(argument) for argument in arguments), flush=True)
+    lines = []
+    with subprocess.Popen(
+        [str(argument) for argument in arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        **kwargs,
+    ) as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
+    failures = mysql_test_failures("".join(lines))
+    if failures:
+        raise ValueError(f"mysql-test-run failed: {', '.join(failures)}")
+    if process.returncode:
+        retried = sorted(
+            {match[1] for line in lines if (match := MTR_RESULT.match(line)) and match[2] == "retry-pass"}
+        )
+        print(f"mysql-test-run exited {process.returncode}; passed on retry: {', '.join(retried) or 'none'}")
+
+
 def build_mariadb(package, work, cache):
     """Compile, test and package MariaDB, then unpack its ZIP into `work/pgsql`'s counterpart."""
     if not STRAWBERRY_PERL.is_file():
@@ -513,7 +562,7 @@ def build_mariadb(package, work, cache):
     _call(["cmake", "--build", build, *configuration, "--parallel", "4"], env=env)
     tests = build / "mysql-test"
     try:
-        _call(
+        run_mysql_tests(
             [
                 STRAWBERRY_PERL,
                 tests / "mysql-test-run.pl",
@@ -533,6 +582,11 @@ def build_mariadb(package, work, cache):
         report = work / "var" / "log"
         if report.is_dir():
             shutil.copytree(report, work / "logs" / "mtr", dirs_exist_ok=True, ignore_dangling_symlinks=True)
+        # Each worker keeps the output of the programs a test runs in its own log folder.
+        for output in (work / "var").glob("*/log/*.log"):
+            destination = work / "logs" / "mtr" / f"worker-{output.parent.parent.name}"
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(output, destination / output.name)
     _call(["cmake", "--build", build, *configuration, "--target", "package"], env=env)
     [archive] = sorted(build.glob(f"mariadb-{version}-win*.zip"))
     unpacked = extract_zip(archive, work / "package")
