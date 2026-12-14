@@ -1,0 +1,449 @@
+"""Compile a service from its upstream source release where no vendor builds the Windows target.
+
+PostgreSQL supports MSVC on Arm64 from release 19, but EnterpriseDB, the only
+Windows distribution, ships x64 alone. The archive keeps the layout of
+EnterpriseDB's `pgsql` directory, so the application finds `bin`, `lib` and
+`share` where the x64 archive has them.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path, PurePosixPath
+
+from .common import digest, file_digest, write_json
+from .copyleft import copyleft
+from .download import Downloader
+from .homebrew import Unavailable
+from .planning import archive_name
+from .smoke import free_port, require
+
+REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
+
+SOURCE_RELEASES = {
+    "postgresql": "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.bz2",
+}
+
+# The libraries PostgreSQL links on Windows come from vcpkg, at a release tag.
+# They are the ones EnterpriseDB's x64 build links, less the copyleft ones:
+# gettext and libiconv are LGPL, so messages stay in English and libxml2
+# converts through its built-in encodings. Kerberos, LDAP beyond the system
+# wldap32, and the procedural languages, which need an interpreter the user
+# would install, stay out as well.
+VCPKG = "https://github.com/microsoft/vcpkg"
+VCPKG_RELEASE = {"tag": "2026.10.16", "commit": "5d4a3dc90c0b3773f3bac81bf41297b54328f471"}
+VCPKG_PORTS = {
+    "postgresql": ["openssl", "icu", "libxml2[core,zlib]", "libxslt[core]", "lz4", "zstd", "zlib"],
+}
+VCPKG_TRIPLETS = {"arm64": "arm64-windows"}
+
+# PostgreSQL's Meson build generates its parsers with flex and bison. The
+# Windows port is an x64 build, which the Arm64 runner emulates: it runs at
+# build time only and never reaches the archive.
+WIN_FLEX_BISON = {
+    "url": "https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip",
+    "sha256": "8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135",
+}
+
+MESON_OPTIONS = {
+    "postgresql": [
+        "--buildtype=release",
+        "-Dssl=openssl",
+        "-Dicu=enabled",
+        "-Dlibxml=enabled",
+        "-Dlibxslt=enabled",
+        "-Dlz4=enabled",
+        "-Dzstd=enabled",
+        "-Dzlib=enabled",
+        "-Dnls=disabled",
+        "-Dgssapi=disabled",
+        "-Dlibcurl=disabled",
+        "-Dreadline=disabled",
+        "-Dplperl=disabled",
+        "-Dplpython=disabled",
+        "-Dpltcl=disabled",
+        "-Duuid=none",
+        "-Dtap_tests=disabled",
+        "-Ddocs=disabled",
+        "-Ddocs_pdf=disabled",
+        "-Dbonjour=disabled",
+    ],
+}
+
+# The regression suites run against the build before it is installed.
+TEST_SUITES = {"postgresql": ["setup", "regress"]}
+
+
+def packager_digest():
+    return digest({"windows_source.py": file_digest(Path(__file__))})
+
+
+def source_release(service, version, formula, digest_of):
+    """The upstream source archive of `version`, with Homebrew's checksum when it names the same file."""
+    if service not in SOURCE_RELEASES:
+        raise Unavailable(f"No source release configured for {service}")
+    url = SOURCE_RELEASES[service].format(version=version)
+    stable = formula.get("urls", {}).get("stable", {})
+    if formula["versions"]["stable"] == version and stable.get("url") == url:
+        checksum = stable.get("checksum")
+    else:
+        checksum = digest_of(url)
+    if not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+        raise Unavailable(f"No SHA-256 for {url}")
+    return {"url": url, "sha256": checksum}
+
+
+def components(service, version, source, arch):
+    """What a compiled package is made from, which its fingerprint covers."""
+    return [
+        {"name": service, "version": version, "sha256": source["sha256"], "role": "source"},
+        {
+            "name": "vcpkg",
+            "version": VCPKG_RELEASE["tag"],
+            "tag": VCPKG_RELEASE["commit"],
+            "role": "libraries",
+        },
+        {"name": "win_flex_bison", "version": "2.5.25", "sha256": WIN_FLEX_BISON["sha256"], "role": "tool"},
+        {"name": "triplet", "version": VCPKG_TRIPLETS[arch], "role": "target"},
+    ]
+
+
+def _environment():
+    """The runner's environment without its tokens or its own vcpkg."""
+    hidden = {
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "VCPKG_ROOT",
+    }
+    return {key: value for key, value in os.environ.items() if key not in hidden}
+
+
+def _call(arguments, **kwargs):
+    print("+ " + " ".join(str(argument) for argument in arguments), flush=True)
+    subprocess.run([str(argument) for argument in arguments], check=True, **kwargs)
+
+
+def vcpkg_libraries(root, ports, triplet):
+    """Install `ports` for `triplet`, and pkgconf in a tree of its own, from the pinned vcpkg release.
+
+    Returns the ports' tree and the pkgconf program.
+    """
+    env = _environment()
+    _call(["git", "init", "--quiet", root])
+    _call(["git", "-C", root, "fetch", "--quiet", "--depth=1", VCPKG, VCPKG_RELEASE["commit"]])
+    _call(["git", "-C", root, "checkout", "--quiet", "FETCH_HEAD"])
+    _call(["cmd", "/c", root / "bootstrap-vcpkg.bat", "-disableMetrics"], env=env)
+    for tree, names in [(root / "installed", ports), (root / "tools", ["pkgconf"])]:
+        _call(
+            [
+                root / "vcpkg.exe",
+                "install",
+                f"--vcpkg-root={root}",
+                f"--x-install-root={tree}",
+                f"--triplet={triplet}",
+                "--disable-metrics",
+                *names,
+            ],
+            cwd=root,
+            env=env,
+        )
+    return root / "installed" / triplet, root / "tools" / triplet / "tools/pkgconf/pkgconf.exe"
+
+
+def port_licenses(tree):
+    """The license vcpkg records for each installed port, refusing a copyleft one.
+
+    The archive ships these libraries without their sources, which only a
+    permissive license allows.
+    """
+    licenses = {}
+    for document in sorted((tree / "share").glob("*/vcpkg.spdx.json")):
+        packages = json.loads(document.read_text())["packages"]
+        port = document.parent.name
+        declared = next((row.get("licenseDeclared") for row in packages if row.get("name") == port), None)
+        if not declared or declared == "NOASSERTION":
+            raise ValueError(f"vcpkg declares no license for {port}")
+        if copyleft(declared, port):
+            raise ValueError(f"vcpkg port {port} is under a copyleft license: {declared}")
+        licenses[port] = declared
+    if not licenses:
+        raise ValueError("vcpkg installed no port")
+    return licenses
+
+
+def extract_source(archive, destination, root):
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive) as source:
+        source.extractall(destination, filter="data")
+    tree = destination / root
+    if not (tree / "meson.build").is_file():
+        raise ValueError(f"The source release has no {root}/meson.build")
+    return tree
+
+
+def extract_zip(archive, destination):
+    with zipfile.ZipFile(archive) as source:
+        for name in source.namelist():
+            path = PurePosixPath(name)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"Unsafe archive member: {name}")
+        source.extractall(destination)
+    return destination
+
+
+def write_zip(root, base, archive):
+    """Write the files below `root` into `archive`, named from `base`, with fixed dates."""
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(path.relative_to(base).as_posix(), (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                zipped.writestr(info, path.read_bytes())
+
+
+def build_postgresql(package, work, cache):
+    """Compile, test and install PostgreSQL into `work/pgsql`, which the function returns."""
+    downloader = Downloader(cache)
+    version = package["version"]
+    tarball = downloader.fetch(package["source"]["url"], package["source"]["sha256"])
+    source = extract_source(tarball, work / "source", f"postgresql-{version}")
+    tools = extract_zip(
+        downloader.fetch(WIN_FLEX_BISON["url"], WIN_FLEX_BISON["sha256"]), work / "winflexbison"
+    )
+    libraries, pkgconf = vcpkg_libraries(
+        work / "vcpkg", VCPKG_PORTS["postgresql"], VCPKG_TRIPLETS[package["arch"]]
+    )
+    licenses = port_licenses(libraries)
+    # A prefix that names pgsql keeps Meson from adding a postgresql
+    # subdirectory to lib and share: the layout of EnterpriseDB's archive.
+    prefix = work / "pgsql"
+    build = work / "build"
+    env = _environment() | {"PKG_CONFIG": str(pkgconf)}
+    env["PATH"] = os.pathsep.join([str(libraries / "bin"), env.get("PATH", "")])
+    _call(
+        [
+            "meson",
+            "setup",
+            build,
+            source,
+            "--vsenv",
+            f"--prefix={prefix}",
+            f"--pkg-config-path={libraries / 'lib' / 'pkgconfig'}",
+            f"-Dextra_include_dirs={libraries / 'include'}",
+            f"-Dextra_lib_dirs={libraries / 'lib'}",
+            f"-DFLEX={tools / 'win_flex.exe'}",
+            f"-DBISON={tools / 'win_bison.exe'}",
+            *MESON_OPTIONS["postgresql"],
+        ],
+        env=env,
+    )
+    _call(["meson", "compile", "-C", build], env=env)
+    suites = [argument for suite in TEST_SUITES["postgresql"] for argument in ("--suite", suite)]
+    _call(["meson", "test", "-C", build, "--print-errorlogs", "--num-processes", "4", *suites], env=env)
+    _call(["meson", "install", "-C", build, "--no-rebuild", "--quiet"], env=env)
+    for library in sorted((libraries / "bin").glob("*.dll")):
+        shutil.copy2(library, prefix / "bin" / library.name)
+    notices = prefix / "licenses"
+    notices.mkdir()
+    shutil.copy2(source / "COPYRIGHT", notices / "postgresql.txt")
+    for port in licenses:
+        copyright_file = libraries / "share" / port / "copyright"
+        if not copyright_file.is_file():
+            raise ValueError(f"vcpkg installed no copyright file for {port}")
+        shutil.copy2(copyright_file, notices / f"{port}.txt")
+    return prefix, licenses
+
+
+BUILDERS = {"postgresql": build_postgresql}
+
+
+def build_windows_source(package, output, cache=".cache/sources"):
+    if package["packager"] != packager_digest():
+        raise ValueError("The packager changed after the plan was produced")
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    # MSVC and Meson keep to short paths: a deep runner workspace overflows
+    # MAX_PATH in the regression suite's output.
+    work = Path(tempfile.mkdtemp(prefix="src-", dir=os.environ.get("RUNNER_TEMP")))
+    try:
+        prefix, licenses = BUILDERS[package["service"]](package, work, cache)
+        write_json(
+            prefix / "PROVENANCE.json",
+            {
+                "service": package["service"],
+                "version": package["version"],
+                "source": package["source"],
+                "inputs": package["components"],
+                "libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses},
+                "deps": package["deps"],
+                "packager": package["packager"],
+                "repository": REPOSITORY,
+                "modifications": "None to the source: compiled with MSVC for Windows Arm64.",
+            },
+        )
+        root = work / "archive" / f"{package['service']}-{package['version']}"
+        root.parent.mkdir()
+        prefix.rename(root)
+        staged = output / f"{package['id']}.zip"
+        write_zip(root, root.parent, staged)
+    except Exception:
+        # The workflow keeps the evidence directory: Meson's logs name what failed.
+        logs = work / "build" / "meson-logs"
+        if logs.is_dir():
+            shutil.copytree(logs, output / f"{package['id']}-evidence" / "meson-logs", dirs_exist_ok=True)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    checksum = file_digest(staged)
+    name = archive_name(package, checksum)
+    staged.rename(output / name)
+    return {**package, "filename": name, "sha256": checksum, "bytes": (output / name).stat().st_size}
+
+
+# What the application runs, with the arguments it passes, and what a project
+# commonly asks of the server: the libraries of the build each answer once.
+POSTGRESQL_CHECKS = [
+    ("server", "SELECT current_setting('server_version_num')::int >= 190000"),
+    ("ssl", "SELECT current_setting('ssl_library') = 'OpenSSL'"),
+    ("icu", "SELECT 'b' COLLATE \"und-x-icu\" > 'a' COLLATE \"und-x-icu\""),
+    ("libxml", "SELECT xpath('/a/text()', '<a>x</a>'::xml)::text = '{x}'"),
+    (
+        "lz4",
+        "CREATE TABLE t (v text COMPRESSION lz4); INSERT INTO t SELECT repeat('x', 100000); "
+        "SELECT pg_column_compression(v) = 'lz4' FROM t",
+    ),
+    (
+        "extensions",
+        "CREATE EXTENSION pgcrypto; CREATE EXTENSION pg_trgm; CREATE EXTENSION hstore; "
+        "SELECT length(gen_random_uuid()::text) = 36 AND similarity('abc', 'abd') > 0",
+    ),
+]
+
+
+def _checked(arguments, evidence, name, **kwargs):
+    result = subprocess.run(
+        [str(argument) for argument in arguments], capture_output=True, text=True, timeout=300, **kwargs
+    )
+    (evidence / f"{name}.log").write_text(
+        f"$ {' '.join(map(str, arguments))}\nexit {result.returncode}\n{result.stdout}\n{result.stderr}"
+    )
+    require(result.returncode == 0, f"{name} exited {result.returncode}: {result.stderr.strip()[-2000:]}")
+    return result.stdout
+
+
+def smoke_postgresql(root, scratch, evidence):
+    """Initialize, start, query, dump and stop the server the way the application does."""
+    bin_dir = root / "bin"
+    data = scratch / "data dir"
+    port = free_port()
+    env = {
+        key: value for key, value in os.environ.items() if key.upper() not in {"PGDATA", "PGPORT", "PGUSER"}
+    }
+    # No library of the runner may stand in for one the archive lacks.
+    env["PATH"] = os.pathsep.join(
+        [str(bin_dir), os.environ.get("SystemRoot", r"C:\\Windows") + r"\\System32"]
+    )
+    initdb = [
+        bin_dir / "initdb.exe",
+        "-D",
+        data,
+        "-U",
+        "root",
+        "--locale=C",
+        "--encoding=UTF8",
+        "--auth-local=trust",
+        "--auth-host=trust",
+    ]
+    if (root / "share" / "postgresql").is_dir():
+        initdb += ["-L", root / "share" / "postgresql"]
+    _checked(initdb, evidence, "initdb", env=env)
+    log = scratch / "server.log"
+    options = f"-p {port} -c listen_addresses=127.0.0.1"
+    _checked(
+        [bin_dir / "pg_ctl.exe", "start", "-w", "-D", data, "-l", log, "-o", options],
+        evidence,
+        "start",
+        env=env,
+    )
+    try:
+        _checked([bin_dir / "pg_isready.exe", "-h", "127.0.0.1", "-p", port], evidence, "pg_isready", env=env)
+        psql = [
+            bin_dir / "psql.exe",
+            "-h",
+            "127.0.0.1",
+            "-p",
+            port,
+            "-U",
+            "root",
+            "-d",
+            "postgres",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-At",
+        ]
+        passed = []
+        for name, query in POSTGRESQL_CHECKS:
+            answer = _checked([*psql, "-c", query], evidence, f"query-{name}", env=env).split()
+            require(answer and answer[-1] == "t", f"PostgreSQL check {name} answered {answer}")
+            passed.append(name)
+        dump = scratch / "dump.sql"
+        _checked(
+            [bin_dir / "pg_dump.exe", "-h", "127.0.0.1", "-p", port, "-U", "root", "-f", dump, "postgres"],
+            evidence,
+            "pg_dump",
+            env=env,
+        )
+        require("CREATE TABLE public.t" in dump.read_text(encoding="utf-8"), "pg_dump wrote no table")
+    finally:
+        subprocess.run(
+            [str(bin_dir / "pg_ctl.exe"), "stop", "-w", "-m", "fast", "-D", str(data)],
+            env=env,
+            timeout=120,
+            check=False,
+        )
+        if log.is_file():
+            shutil.copy2(log, evidence / "server.log")
+    return ["initdb", "pg_ctl-start", "pg_isready", *(f"query-{name}" for name in passed), "pg_dump"]
+
+
+SMOKES = {"postgresql": smoke_postgresql}
+
+
+def verify_windows_source(package, archive, evidence):
+    """Check every image is native to the target, then run the server from the final archive."""
+    from runtime_packages.smoke import verify_windows_machines
+
+    evidence = Path(evidence)
+    evidence.mkdir(parents=True, exist_ok=True)
+    prefix = PurePosixPath(f"{package['service']}-{package['version']}")
+    with zipfile.ZipFile(archive) as source:
+        for name in source.namelist():
+            path = PurePosixPath(name)
+            if not path.is_relative_to(prefix) or ".." in path.parts or "\\" in name:
+                raise ValueError(f"Unsafe Windows archive member: {name}")
+        require(source.testzip() is None, "Corrupt Windows archive")
+    # A path with spaces, outside the build tree, like an installation's.
+    scratch = Path(tempfile.mkdtemp(prefix="Fadogen smoke ", dir=os.environ.get("RUNNER_TEMP")))
+    try:
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(scratch / "install")
+        root = scratch / "install" / prefix
+        verify_windows_machines(root, package["arch"], evidence)
+        tests = SMOKES[package["service"]](root, scratch, evidence)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return {
+        "archive_sha256": file_digest(archive),
+        "pass": True,
+        "tests": ["zip-integrity", f"PE-{package['arch']}-images", *tests],
+        "level": "functional",
+    }

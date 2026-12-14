@@ -6,6 +6,8 @@ dependencies = []
 
 [dependency-groups]
 dev = ["ruff==0.16.7"]
+# What compiles a service from source on Windows (native_packages/windows_source.py).
+windows-build = ["meson==1.12.1", "ninja==1.13.2"]
 
 [tool.uv]
 required-version = "==0.12.14"

@@ -91,8 +91,8 @@ jobs:
             read -r -a services <<< "$FORCE"
             args+=(--force "${services[@]}")
           fi
-          # Windows retains its vendor sources; PR runtime qualification covers
-          # the Unix engines replaced here. Windows retains a structural gate.
+          # A vendor archive is a repackage with a structural gate only: a PR
+          # qualifies the Homebrew and source engines, which run what they build.
           [[ "$EVENT" != pull_request ]] || args+=(--native-only)
           uv run --locked --no-dev python .github/scripts/package-services.py plan "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -107,7 +107,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should-build == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    # A source engine compiles its libraries, then the service, and runs its
+    # regression suite.
+    timeout-minutes: ${{ matrix.engine == 'source' && 150 || 35 }}
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       id-token: write
@@ -140,6 +145,7 @@ jobs:
         env:
           PACKAGE_ID: ${{ matrix.id }}
           TARGET_OS: ${{ matrix.os }}
+          ENGINE: ${{ matrix.engine }}
           PUBLISH: ${{ needs.plan.outputs.publish }}
           SIGNING_IDENTITY: ${{ needs.plan.outputs.publish == 'true' && secrets.SIGNING_IDENTITY || '' }}
         run: |
@@ -148,7 +154,9 @@ jobs:
             : "${SIGNING_IDENTITY:?Missing Developer ID signing identity}"
             args+=(--signing-identity "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
           fi
-          uv run --locked --no-dev python .github/scripts/package-services.py build "${args[@]}"
+          groups=()
+          [[ "$ENGINE" != source ]] || groups+=(--group windows-build)
+          uv run --locked --no-dev "${groups[@]}" python .github/scripts/package-services.py build "${args[@]}"
       - name: Make Linuxbrew unavailable on the disposable runner
         if: matrix.os == 'linux'
         run: |
