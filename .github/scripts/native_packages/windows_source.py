@@ -522,8 +522,9 @@ def build_mariadb(package, work, cache):
                 "--force",
                 "--retry=2",
                 "--max-test-fail=0",
-                "--vardir",
-                work / "var",
+                # mysql-test-run writes the path into my.cnf, where a backslash
+                # escapes the next character: `\\s` of `_temp\\src` becomes a space.
+                f"--vardir={(work / 'var').as_posix()}",
             ],
             cwd=tests,
             env=env,
