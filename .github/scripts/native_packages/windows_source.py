@@ -97,8 +97,10 @@ MESON_OPTIONS = {
     ],
 }
 
-# The regression suites run against the build before it is installed.
-TEST_SUITES = {"postgresql": ["setup", "regress"]}
+# The regression suites run against the build before it is installed. The
+# isolation suite drives concurrent sessions, which exercise the memory
+# ordering MSVC's Arm64 support had to fix.
+TEST_SUITES = {"postgresql": ["setup", "regress", "isolation"]}
 
 
 def packager_digest():
@@ -179,6 +181,8 @@ def vcpkg_libraries(root, ports, triplet):
                 f"--x-install-root={tree}",
                 f"--overlay-triplets={triplets}",
                 f"--triplet={triplet}",
+                # ICU builds its own tools for the host first: release-only too.
+                f"--host-triplet={triplet}",
                 "--disable-metrics",
                 *names,
             ],
@@ -366,14 +370,24 @@ POSTGRESQL_CHECKS = [
 
 
 def _checked(arguments, evidence, name, **kwargs):
-    result = subprocess.run(
-        [str(argument) for argument in arguments], capture_output=True, text=True, timeout=300, **kwargs
-    )
-    (evidence / f"{name}.log").write_text(
-        f"$ {' '.join(map(str, arguments))}\nexit {result.returncode}\n{result.stdout}\n{result.stderr}"
-    )
-    require(result.returncode == 0, f"{name} exited {result.returncode}: {result.stderr.strip()[-2000:]}")
-    return result.stdout
+    """Run a program with its output in files.
+
+    The server pg_ctl starts inherits its handles: a pipe would stay open
+    for as long as the server runs, and the read of it would never end.
+    """
+    output, errors = evidence / f"{name}.out", evidence / f"{name}.err"
+    with output.open("w") as stdout, errors.open("w") as stderr:
+        result = subprocess.run(
+            [str(argument) for argument in arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            timeout=300,
+            **kwargs,
+        )
+    message = errors.read_text(errors="replace").strip()[-2000:]
+    require(result.returncode == 0, f"{name} exited {result.returncode}: {message}")
+    return output.read_text(errors="replace")
 
 
 def smoke_postgresql(root, scratch, evidence):
@@ -443,6 +457,9 @@ def smoke_postgresql(root, scratch, evidence):
     finally:
         subprocess.run(
             [str(bin_dir / "pg_ctl.exe"), "stop", "-w", "-m", "fast", "-D", str(data)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             env=env,
             timeout=120,
             check=False,
