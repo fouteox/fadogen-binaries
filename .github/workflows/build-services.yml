@@ -141,11 +141,21 @@ jobs:
         with:
           certificate: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           password: ${{ secrets.P12_PASSWORD }}
+      # vcpkg's binary archives, by port ABI: a source engine compiles only the
+      # libraries whose inputs changed since a previous run.
+      - name: Restore the compiled libraries
+        if: matrix.engine == 'source'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-
       - name: Assemble the planned runtime
         env:
           PACKAGE_ID: ${{ matrix.id }}
           TARGET_OS: ${{ matrix.os }}
           ENGINE: ${{ matrix.engine }}
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
           PUBLISH: ${{ needs.plan.outputs.publish }}
           SIGNING_IDENTITY: ${{ needs.plan.outputs.publish == 'true' && secrets.SIGNING_IDENTITY || '' }}
         run: |

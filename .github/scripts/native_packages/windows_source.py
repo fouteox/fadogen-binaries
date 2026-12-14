@@ -6,7 +6,6 @@ EnterpriseDB's `pgsql` directory, so the application finds `bin`, `lib` and
 `share` where the x64 archive has them.
 """
 
-import json
 import os
 import re
 import shutil
@@ -40,7 +39,30 @@ VCPKG_RELEASE = {"tag": "2026.10.16", "commit": "5d4a3dc90c0b3773f3bac81bf41297b
 VCPKG_PORTS = {
     "postgresql": ["openssl", "icu", "libxml2[core,zlib]", "libxslt[core]", "lz4", "zstd", "zlib"],
 }
-VCPKG_TRIPLETS = {"arm64": "arm64-windows"}
+# vcpkg's own triplet builds each port twice, debug and release: the archive
+# ships release DLLs only.
+VCPKG_TRIPLETS = {"arm64": "arm64-windows-release"}
+TRIPLET_FILE = """set(VCPKG_TARGET_ARCHITECTURE {architecture})
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE dynamic)
+set(VCPKG_BUILD_TYPE release)
+"""
+# The license of each library the archive ships, reviewed from its port: lz4's
+# programs are GPL, its library BSD; zstd is BSD or GPL, at the user's choice.
+# vcpkg's own record cannot decide either, and declares none for ICU.
+PORT_LICENSES = {
+    "icu": "Unicode-3.0",
+    "libxml2": "MIT",
+    "libxslt": "MIT",
+    "lz4": "BSD-2-Clause",
+    "openssl": "Apache-2.0",
+    "zlib": "Zlib",
+    "zstd": "BSD-3-Clause",
+}
+
+# Git's shell puts its own Cygwin Perl first on the PATH, which PostgreSQL's
+# Windows build does not support. The runner image installs Strawberry Perl.
+STRAWBERRY_PERL = Path("C:/Strawberry/perl/bin/perl.exe")
 
 # PostgreSQL's Meson build generates its parsers with flex and bison. The
 # Windows port is an x64 build, which the Arm64 runner emulates: it runs at
@@ -136,10 +158,18 @@ def vcpkg_libraries(root, ports, triplet):
     Returns the ports' tree and the pkgconf program.
     """
     env = _environment()
+    # The workflow caches the binary archives vcpkg keeps here, keyed by
+    # each port's ABI: an unchanged port is unpacked rather than compiled.
+    if env.get("VCPKG_DEFAULT_BINARY_CACHE"):
+        Path(env["VCPKG_DEFAULT_BINARY_CACHE"]).mkdir(parents=True, exist_ok=True)
     _call(["git", "init", "--quiet", root])
     _call(["git", "-C", root, "fetch", "--quiet", "--depth=1", VCPKG, VCPKG_RELEASE["commit"]])
     _call(["git", "-C", root, "checkout", "--quiet", "FETCH_HEAD"])
     _call(["cmd", "/c", root / "bootstrap-vcpkg.bat", "-disableMetrics"], env=env)
+    triplets = root / "fadogen-triplets"
+    triplets.mkdir()
+    architecture = triplet.split("-")[0]
+    (triplets / f"{triplet}.cmake").write_text(TRIPLET_FILE.format(architecture=architecture))
     for tree, names in [(root / "installed", ports), (root / "tools", ["pkgconf"])]:
         _call(
             [
@@ -147,6 +177,7 @@ def vcpkg_libraries(root, ports, triplet):
                 "install",
                 f"--vcpkg-root={root}",
                 f"--x-install-root={tree}",
+                f"--overlay-triplets={triplets}",
                 f"--triplet={triplet}",
                 "--disable-metrics",
                 *names,
@@ -157,24 +188,22 @@ def vcpkg_libraries(root, ports, triplet):
     return root / "installed" / triplet, root / "tools" / triplet / "tools/pkgconf/pkgconf.exe"
 
 
-def port_licenses(tree):
-    """The license vcpkg records for each installed port, refusing a copyleft one.
+def port_licenses(tree, reviewed=PORT_LICENSES):
+    """The reviewed license of each installed port, refusing a port nobody reviewed.
 
     The archive ships these libraries without their sources, which only a
     permissive license allows.
     """
-    licenses = {}
-    for document in sorted((tree / "share").glob("*/vcpkg.spdx.json")):
-        packages = json.loads(document.read_text())["packages"]
-        port = document.parent.name
-        declared = next((row.get("licenseDeclared") for row in packages if row.get("name") == port), None)
-        if not declared or declared == "NOASSERTION":
-            raise ValueError(f"vcpkg declares no license for {port}")
-        if copyleft(declared, port):
-            raise ValueError(f"vcpkg port {port} is under a copyleft license: {declared}")
-        licenses[port] = declared
-    if not licenses:
+    installed = sorted(document.parent.name for document in (tree / "share").glob("*/vcpkg.spdx.json"))
+    if not installed:
         raise ValueError("vcpkg installed no port")
+    unreviewed = [port for port in installed if port not in reviewed]
+    if unreviewed:
+        raise ValueError(f"vcpkg installed ports without a reviewed license: {', '.join(unreviewed)}")
+    licenses = {port: reviewed[port] for port in installed}
+    for port, license in licenses.items():
+        if copyleft(license, port):
+            raise ValueError(f"vcpkg port {port} is under a copyleft license: {license}")
     return licenses
 
 
@@ -211,6 +240,8 @@ def write_zip(root, base, archive):
 
 def build_postgresql(package, work, cache):
     """Compile, test and install PostgreSQL into `work/pgsql`, which the function returns."""
+    if not STRAWBERRY_PERL.is_file():
+        raise ValueError(f"PostgreSQL's build needs Strawberry Perl at {STRAWBERRY_PERL}")
     downloader = Downloader(cache)
     version = package["version"]
     tarball = downloader.fetch(package["source"]["url"], package["source"]["sha256"])
@@ -241,6 +272,7 @@ def build_postgresql(package, work, cache):
             f"-Dextra_lib_dirs={libraries / 'lib'}",
             f"-DFLEX={tools / 'win_flex.exe'}",
             f"-DBISON={tools / 'win_bison.exe'}",
+            f"-DPERL={STRAWBERRY_PERL}",
             *MESON_OPTIONS["postgresql"],
         ],
         env=env,
@@ -249,6 +281,11 @@ def build_postgresql(package, work, cache):
     suites = [argument for suite in TEST_SUITES["postgresql"] for argument in ("--suite", suite)]
     _call(["meson", "test", "-C", build, "--print-errorlogs", "--num-processes", "4", *suites], env=env)
     _call(["meson", "install", "-C", build, "--no-rebuild", "--quiet"], env=env)
+    # Headers and import libraries serve only a build against the server,
+    # which the x64 archive leaves out as well.
+    shutil.rmtree(prefix / "include")
+    for library in (prefix / "lib").glob("*.lib"):
+        library.unlink()
     for library in sorted((libraries / "bin").glob("*.dll")):
         shutil.copy2(library, prefix / "bin" / library.name)
     notices = prefix / "licenses"
@@ -417,6 +454,14 @@ def smoke_postgresql(root, scratch, evidence):
 
 SMOKES = {"postgresql": smoke_postgresql}
 
+# The programs the application runs from each archive.
+REQUIRED = {
+    "postgresql": [
+        f"bin/{name}.exe"
+        for name in ["postgres", "initdb", "pg_ctl", "psql", "pg_dump", "pg_restore", "pg_isready"]
+    ],
+}
+
 
 def verify_windows_source(package, archive, evidence):
     """Check every image is native to the target, then run the server from the final archive."""
@@ -431,6 +476,10 @@ def verify_windows_source(package, archive, evidence):
             if not path.is_relative_to(prefix) or ".." in path.parts or "\\" in name:
                 raise ValueError(f"Unsafe Windows archive member: {name}")
         require(source.testzip() is None, "Corrupt Windows archive")
+        missing = [
+            name for name in REQUIRED[package["service"]] if str(prefix / name) not in source.namelist()
+        ]
+        require(not missing, f"The archive lacks {', '.join(missing)}")
     # A path with spaces, outside the build tree, like an installation's.
     scratch = Path(tempfile.mkdtemp(prefix="Fadogen smoke ", dir=os.environ.get("RUNNER_TEMP")))
     try:
