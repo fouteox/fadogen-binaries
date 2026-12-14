@@ -523,7 +523,7 @@ def build_mariadb(package, work, cache):
                 "--retry=2",
                 "--max-test-fail=0",
                 # mysql-test-run writes the path into my.cnf, where a backslash
-                # escapes the next character: `\\s` of `_temp\\src` becomes a space.
+                # escapes the next character: `\s` of `_temp\src` becomes a space.
                 f"--vardir={(work / 'var').as_posix()}",
             ],
             cwd=tests,
@@ -540,8 +540,12 @@ def build_mariadb(package, work, cache):
     notices = root / "licenses"
     notices.mkdir(exist_ok=True)
     shutil.copy2(source / "COPYING", notices / "mariadb.txt")
-    # MariaDB links the C runtime statically, but a plugin or tool may not:
-    # the import check of the verification decides, and the runtime is there.
+    # CMake's InstallRequiredSystemLibraries puts a runtime in the package,
+    # with the x64 vcruntime140_1.dll among the Arm64 ones: it is replaced by
+    # the Arm64 images of the redistributable, as for every compiled service.
+    for library in (root / "bin").glob("*.dll"):
+        if library.name.lower().startswith(RUNTIME_PREFIXES):
+            library.unlink()
     runtime = copy_runtime(root / "bin", package["arch"])
     return root, {}, runtime
 
