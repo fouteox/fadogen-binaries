@@ -22,6 +22,7 @@ from native_packages.windows_source import (
     build_tools,
     imported_libraries,
     packager_digest,
+    parser_outputs,
     port_licenses,
     source_release,
     verify_imports,
@@ -217,6 +218,34 @@ class ImportTests(unittest.TestCase):
         (self.root / "bin/postgres.exe").write_bytes(pe_image(["libintl-8.dll"]))
         with self.assertRaisesRegex(RuntimeError, "libintl"):
             verify_imports(self.root, self.root.parent, self.system)
+
+
+class ParserTests(unittest.TestCase):
+    def test_flex_and_bison_targets_are_generated_alone(self):
+        build = Path("/b")
+
+        def target(name, files, command, kind="custom"):
+            return {"name": name, "type": kind, "filename": files, "target_sources": [{"compiler": command}]}
+
+        targets = [
+            target(
+                "scan",
+                ["/b/src/backend/parser/scan.c"],
+                ["python3", "src/tools/pgflex", "--flex", "win_flex"],
+            ),
+            target(
+                "gram", ["/b/src/backend/parser/gram.c", "/b/src/backend/parser/gram.h"], ["win_bison.exe"]
+            ),
+            target("errcodes", ["/b/src/include/utils/errcodes.h"], ["perl", "generate-errcodes.pl"]),
+            target("postgres", ["/b/src/backend/postgres.exe"], ["cl.exe"], "executable"),
+        ]
+        self.assertEqual(
+            parser_outputs(targets, build), ["src/backend/parser/scan.c", "src/backend/parser/gram.c"]
+        )
+
+    def test_a_build_without_parsers_is_refused(self):
+        with self.assertRaises(ValueError):
+            parser_outputs([], Path("/b"))
 
 
 class BuildToolTests(unittest.TestCase):

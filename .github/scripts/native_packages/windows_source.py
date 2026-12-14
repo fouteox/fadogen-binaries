@@ -6,6 +6,7 @@ EnterpriseDB's `pgsql` directory, so the application finds `bin`, `lib` and
 `share` where the x64 archive has them.
 """
 
+import json
 import os
 import re
 import shutil
@@ -356,6 +357,37 @@ def write_zip(root, base, archive):
                 zipped.writestr(info, path.read_bytes())
 
 
+def parser_outputs(targets, build):
+    """The files the flex and bison custom targets of a Meson build introspection generate."""
+    outputs = []
+    for target in targets:
+        if target["type"] != "custom":
+            continue
+        command = " ".join(
+            " ".join(source.get("compiler", [])) for source in target.get("target_sources", [])
+        )
+        if "pgflex" in command or "bison" in command:
+            outputs.append(Path(target["filename"][0]).relative_to(build).as_posix())
+    if not outputs:
+        raise ValueError("The Meson build declares no flex or bison target")
+    return outputs
+
+
+def generate_parsers(build, env):
+    """Generate the scanners and parsers one at a time.
+
+    win_flex names its temporary file after a counter of its own process, in
+    the shared temporary directory: two scanners generated at once collide on
+    it and one fails.
+    """
+    introspection = subprocess.run(
+        ["meson", "introspect", "--targets", str(build)], capture_output=True, text=True, check=True, env=env
+    )
+    _call(
+        ["ninja", "-C", build, "-j", "1", *parser_outputs(json.loads(introspection.stdout), build)], env=env
+    )
+
+
 def build_postgresql(package, work, cache):
     """Compile, test and install PostgreSQL into `work/pgsql`, which the function returns."""
     if not STRAWBERRY_PERL.is_file():
@@ -395,6 +427,7 @@ def build_postgresql(package, work, cache):
         ],
         env=env,
     )
+    generate_parsers(build, env)
     _call(["meson", "compile", "-C", build], env=env)
     suites = [argument for suite in TEST_SUITES["postgresql"] for argument in ("--suite", suite)]
     _call(["meson", "test", "-C", build, "--print-errorlogs", "--num-processes", "4", *suites], env=env)
