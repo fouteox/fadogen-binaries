@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,7 @@ from .smoke import free_port, require
 REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
 
 SOURCE_RELEASES = {
+    "mariadb": "https://archive.mariadb.org/mariadb-{version}/source/mariadb-{version}.tar.gz",
     "postgresql": "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.bz2",
 }
 
@@ -139,17 +141,27 @@ def source_release(service, version, formula, digest_of):
 
 def components(service, version, source, arch):
     """What a compiled package is made from, which its fingerprint covers."""
-    return [
-        {"name": service, "version": version, "sha256": source["sha256"], "role": "source"},
-        {
-            "name": "vcpkg",
-            "version": VCPKG_RELEASE["tag"],
-            "tag": VCPKG_RELEASE["commit"],
-            "role": "libraries",
-        },
-        {"name": "win_flex_bison", "version": "2.5.25", "sha256": WIN_FLEX_BISON["sha256"], "role": "tool"},
-        {"name": "triplet", "version": VCPKG_TRIPLETS[arch], "role": "target"},
-    ] + [{"name": name, "version": pin, "role": "tool"} for name, pin in sorted(build_tools().items())]
+    rows = [{"name": service, "version": version, "sha256": source["sha256"], "role": "source"}]
+    if service in VCPKG_PORTS:
+        rows += [
+            {
+                "name": "vcpkg",
+                "version": VCPKG_RELEASE["tag"],
+                "tag": VCPKG_RELEASE["commit"],
+                "role": "libraries",
+            },
+            {"name": "triplet", "version": VCPKG_TRIPLETS[arch], "role": "target"},
+        ]
+        # Meson and Ninja build the vcpkg-based services.
+        rows += [
+            {"name": name, "version": pin, "role": "tool"} for name, pin in sorted(build_tools().items())
+        ]
+    else:
+        rows.append({"name": "architecture", "version": CMAKE_ARCHITECTURES[arch], "role": "target"})
+    rows.append(
+        {"name": "win_flex_bison", "version": "2.5.25", "sha256": WIN_FLEX_BISON["sha256"], "role": "tool"}
+    )
+    return rows
 
 
 def _environment():
@@ -331,13 +343,13 @@ def verify_imports(root, evidence, system=None):
     require(not missing, f"Images import DLLs the archive does not ship: {missing}")
 
 
-def extract_source(archive, destination, root):
+def extract_source(archive, destination, root, marker="meson.build"):
     destination.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as source:
         source.extractall(destination, filter="data")
     tree = destination / root
-    if not (tree / "meson.build").is_file():
-        raise ValueError(f"The source release has no {root}/meson.build")
+    if not (tree / marker).is_file():
+        raise ValueError(f"The source release has no {root}/{marker}")
     return tree
 
 
@@ -456,7 +468,84 @@ def build_postgresql(package, work, cache):
     return prefix, licenses, runtime
 
 
-BUILDERS = {"postgresql": build_postgresql}
+# MariaDB bundles what it links on Windows: wolfSSL, zlib and PCRE2, which its
+# CMake downloads at a pinned checksum, are static, as in MariaDB's x64 archive.
+# CMake's `package` target writes that archive's ZIP. RocksDB stays out: its
+# Arm64 build on MSVC is not supported upstream.
+CMAKE_ARCHITECTURES = {"arm64": "ARM64"}
+MARIADB_OPTIONS = [
+    "-DPLUGIN_ROCKSDB=NO",
+    "-DWITH_UNIT_TESTS=OFF",
+]
+MARIADB_CONFIGURATION = "RelWithDebInfo"
+# The main suite of mysql-test-run, run against the build tree.
+MARIADB_SUITES = ["main"]
+
+
+def build_mariadb(package, work, cache):
+    """Compile, test and package MariaDB, then unpack its ZIP into `work/pgsql`'s counterpart."""
+    if not STRAWBERRY_PERL.is_file():
+        raise ValueError(f"MariaDB's tests need Strawberry Perl at {STRAWBERRY_PERL}")
+    downloader = Downloader(cache)
+    version = package["version"]
+    tarball = downloader.fetch(package["source"]["url"], package["source"]["sha256"])
+    source = extract_source(tarball, work / "source", f"mariadb-{version}", marker="CMakeLists.txt")
+    tools = extract_zip(
+        downloader.fetch(WIN_FLEX_BISON["url"], WIN_FLEX_BISON["sha256"]), work / "winflexbison"
+    )
+    build = work / "build"
+    env = _environment()
+    _call(
+        [
+            "cmake",
+            "-S",
+            source,
+            "-B",
+            build,
+            "-A",
+            CMAKE_ARCHITECTURES[package["arch"]],
+            f"-DBISON_EXECUTABLE={tools / 'win_bison.exe'}",
+            *MARIADB_OPTIONS,
+        ],
+        env=env,
+    )
+    configuration = ["--config", MARIADB_CONFIGURATION]
+    _call(["cmake", "--build", build, *configuration, "--parallel", "4"], env=env)
+    tests = build / "mysql-test"
+    try:
+        _call(
+            [
+                STRAWBERRY_PERL,
+                tests / "mysql-test-run.pl",
+                f"--suite={','.join(MARIADB_SUITES)}",
+                "--parallel=4",
+                "--force",
+                "--retry=2",
+                "--max-test-fail=0",
+                "--vardir",
+                work / "var",
+            ],
+            cwd=tests,
+            env=env,
+        )
+    finally:
+        report = work / "var" / "log"
+        if report.is_dir():
+            shutil.copytree(report, work / "logs" / "mtr", dirs_exist_ok=True, ignore_dangling_symlinks=True)
+    _call(["cmake", "--build", build, *configuration, "--target", "package"], env=env)
+    [archive] = sorted(build.glob(f"mariadb-{version}-win*.zip"))
+    unpacked = extract_zip(archive, work / "package")
+    [root] = [path for path in unpacked.iterdir() if path.is_dir()]
+    notices = root / "licenses"
+    notices.mkdir(exist_ok=True)
+    shutil.copy2(source / "COPYING", notices / "mariadb.txt")
+    # MariaDB links the C runtime statically, but a plugin or tool may not:
+    # the import check of the verification decides, and the runtime is there.
+    runtime = copy_runtime(root / "bin", package["arch"])
+    return root, {}, runtime
+
+
+BUILDERS = {"mariadb": build_mariadb, "postgresql": build_postgresql}
 
 
 def build_windows_source(package, output, cache=".cache/sources"):
@@ -476,7 +565,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
                 "version": package["version"],
                 "source": package["source"],
                 "inputs": package["components"],
-                "libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses},
+                **({"libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses}} if licenses else {}),
                 "deps": package["deps"],
                 "packager": package["packager"],
                 "visual_c_runtime": runtime,
@@ -490,10 +579,12 @@ def build_windows_source(package, output, cache=".cache/sources"):
         staged = output / f"{package['id']}.zip"
         write_zip(root, root.parent, staged)
     except Exception:
-        # The workflow keeps the evidence directory: Meson's logs name what failed.
-        logs = work / "build" / "meson-logs"
-        if logs.is_dir():
-            shutil.copytree(logs, output / f"{package['id']}-evidence" / "meson-logs", dirs_exist_ok=True)
+        # The workflow keeps the evidence directory: the build's and the test
+        # suites' logs name what failed.
+        evidence = output / f"{package['id']}-evidence"
+        for logs, name in [(work / "build" / "meson-logs", "meson-logs"), (work / "logs", "logs")]:
+            if logs.is_dir():
+                shutil.copytree(logs, evidence / name, dirs_exist_ok=True)
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -544,7 +635,7 @@ def _checked(arguments, evidence, name, **kwargs):
     return output.read_text(errors="replace")
 
 
-def smoke_postgresql(root, scratch, evidence):
+def smoke_postgresql(package, root, scratch, evidence):
     """Initialize, start, query, dump and stop the server the way the application does."""
     bin_dir = root / "bin"
     data = scratch / "data dir"
@@ -623,10 +714,115 @@ def smoke_postgresql(root, scratch, evidence):
     return ["initdb", "pg_ctl-start", "pg_isready", *(f"query-{name}" for name in passed), "pg_dump"]
 
 
-SMOKES = {"postgresql": smoke_postgresql}
+MARIADB_CHECKS = [
+    ("server", "SELECT VERSION() LIKE '%-MariaDB'"),
+    (
+        "tls",
+        "SELECT VARIABLE_VALUE LIKE 'TLSv1.%' FROM information_schema.SESSION_STATUS "
+        "WHERE VARIABLE_NAME = 'Ssl_version'",
+    ),
+    (
+        "innodb",
+        "CREATE DATABASE fadogen; CREATE TABLE fadogen.t (id INT PRIMARY KEY, v JSON) ENGINE=InnoDB; "
+        "INSERT INTO fadogen.t VALUES (1, '{\"a\": 1}'); SELECT JSON_VALUE(v, '$.a') = 1 FROM fadogen.t",
+    ),
+    ("regexp", "SELECT 'fadogen' REGEXP '^fa.o'"),
+]
+
+
+def smoke_mariadb(package, root, scratch, evidence):
+    """Initialize, start over TLS, query, dump and stop the server the way the application does."""
+    bin_dir = root / "bin"
+    data = scratch / "data dir"
+    port = free_port()
+    env = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith(("MYSQL", "MARIADB"))
+    }
+    env["PATH"] = os.pathsep.join(
+        [str(bin_dir), os.environ.get("SystemRoot", r"C:\\Windows") + r"\\System32"]
+    )
+    _checked([bin_dir / "mysql_install_db.exe", f"--datadir={data}"], evidence, "install_db", env=env)
+    log = evidence / "server.log"
+    with log.open("w") as output:
+        server = subprocess.Popen(
+            [
+                str(bin_dir / "mariadbd.exe"),
+                f"--datadir={data}",
+                f"--port={port}",
+                "--bind-address=127.0.0.1",
+                "--console",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
+    # MariaDB serves TLS with a certificate of its own from 11.4; 10.11 has
+    # none unless one is configured, which the application does not do.
+    tls = int(package["major"]) >= 11
+    client = [
+        bin_dir / "mariadb.exe",
+        "-uroot",
+        "-h127.0.0.1",
+        f"-P{port}",
+        *(["--ssl"] if tls else []),
+        "-N",
+        "-B",
+    ]
+    try:
+        for _ in range(60):
+            if server.poll() is not None:
+                break
+            probe = subprocess.run(
+                [str(argument) for argument in [*client, "-e", "SELECT 1"]],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+                env=env,
+            )
+            if probe.returncode == 0:
+                break
+            time.sleep(1)
+        require(
+            server.poll() is None,
+            f"mariadbd exited {server.returncode}: {log.read_text(errors='replace')[-2000:]}",
+        )
+        passed = []
+        for name, query in MARIADB_CHECKS:
+            if name == "tls" and not tls:
+                continue
+            answer = _checked([*client, "-e", query], evidence, f"query-{name}", env=env).split()
+            require(answer and answer[-1] == "1", f"MariaDB check {name} answered {answer}")
+            passed.append(name)
+        dump = _checked(
+            [bin_dir / "mariadb-dump.exe", "-uroot", "-h127.0.0.1", f"-P{port}", "fadogen"],
+            evidence,
+            "mariadb-dump",
+            env=env,
+        )
+        require("CREATE TABLE `t`" in dump, "mariadb-dump wrote no table")
+        _checked(
+            [bin_dir / "mariadb-admin.exe", "-uroot", "-h127.0.0.1", f"-P{port}", "shutdown"],
+            evidence,
+            "shutdown",
+            env=env,
+        )
+        server.wait(timeout=120)
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait(timeout=60)
+    return ["install_db", "mariadbd-start", *(f"query-{name}" for name in passed), "mariadb-dump", "shutdown"]
+
+
+SMOKES = {"mariadb": smoke_mariadb, "postgresql": smoke_postgresql}
 
 # The programs the application runs from each archive.
 REQUIRED = {
+    "mariadb": [
+        f"bin/{name}.exe"
+        for name in ["mariadbd", "mariadb", "mysql_install_db", "mariadb-dump", "mariadb-admin"]
+    ],
     "postgresql": [
         f"bin/{name}.exe"
         for name in ["postgres", "initdb", "pg_ctl", "psql", "pg_dump", "pg_restore", "pg_isready"]
@@ -659,7 +855,7 @@ def verify_windows_source(package, archive, evidence):
         root = scratch / "install" / prefix
         verify_windows_machines(root, package["arch"], evidence)
         verify_imports(root, evidence)
-        tests = SMOKES[package["service"]](root, scratch, evidence)
+        tests = SMOKES[package["service"]](package, root, scratch, evidence)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return {

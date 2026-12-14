@@ -119,6 +119,58 @@ class SourcePlanTests(unittest.TestCase):
         self.assertNotEqual(self.plan("arm64")["19"]["deps"], before)
 
 
+class MariaDBPlanTests(unittest.TestCase):
+    def test_every_mariadb_major_compiles_with_its_source_mirrored(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        tarball = "https://archive.mariadb.org/mariadb-{0}/source/mariadb-{0}.tar.gz"
+        for name, version in [
+            ("mariadb@10.11", "10.11.20"),
+            ("mariadb@11.8", "11.8.10"),
+            ("mariadb", "12.3.4"),
+        ]:
+            siblings = ["mariadb@10.11", "mariadb@11.8"] if name == "mariadb" else []
+            document = formula(name, version, license="GPL-2.0-only", siblings=siblings)
+            document["urls"] = {"stable": {"url": tarball.format(version), "checksum": "e" * 64}}
+            write_json(directory / f"api/{name}.json", document)
+        (directory / "metadata").mkdir()
+        arguments = cli.parser().parse_args(
+            [
+                "plan",
+                "--output",
+                str(directory / "plan.json"),
+                "--metadata",
+                str(directory / "metadata"),
+                "--api-directory",
+                str(directory / "api"),
+                "--services",
+                "mariadb",
+                "--os",
+                "windows",
+                "--arch",
+                "arm64",
+                "--native-only",
+            ]
+        )
+        resolver = VendorSources(probe=lambda url: True, releases=lambda service: [])
+        with redirect_stdout(io.StringIO()):
+            cli.plan(arguments, sources=resolver, digest_of=self.fail)
+        packages = read_json(directory / "plan.json")["packages"]
+        self.assertEqual(sorted(package["major"] for package in packages), ["10", "11", "12"])
+        for package in packages:
+            self.assertEqual(package["engine"], "source")
+            self.assertNotIn("emulated", package)
+            self.assertEqual(package["source"]["url"], tarball.format(package["version"]))
+            # GPL: the source the archive is built from is mirrored beside it.
+            self.assertEqual(
+                [row["upstream"] for row in package["corresponding_sources"]], [package["source"]["url"]]
+            )
+            names = [row["name"] for row in package["components"]]
+            self.assertIn("architecture", names)
+            self.assertNotIn("vcpkg", names)
+
+
 class SourceReleaseTests(unittest.TestCase):
     def test_another_version_than_homebrew_is_hashed_at_plan_time(self):
         release = source_release("postgresql", "19.0", postgresql("19", "19.1"), lambda url: "d" * 64)
