@@ -140,6 +140,9 @@ class PortLicenseTests(unittest.TestCase):
             port_licenses(self.tree("openssl", "zstd")), {"openssl": "Apache-2.0", "zstd": "BSD-3-Clause"}
         )
 
+    def test_vcpkg_helper_ports_ship_nothing_and_need_no_review(self):
+        self.assertEqual(port_licenses(self.tree("vcpkg-cmake", "zlib")), {"zlib": "Zlib"})
+
     def test_a_port_nobody_reviewed_fails_the_build(self):
         with self.assertRaisesRegex(ValueError, "libiconv"):
             port_licenses(self.tree("openssl", "libiconv"))

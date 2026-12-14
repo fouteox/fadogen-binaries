@@ -198,7 +198,12 @@ def port_licenses(tree, reviewed=PORT_LICENSES):
     The archive ships these libraries without their sources, which only a
     permissive license allows.
     """
-    installed = sorted(document.parent.name for document in (tree / "share").glob("*/vcpkg.spdx.json"))
+    # vcpkg's own helper ports carry CMake scripts the build runs, nothing the archive ships.
+    installed = sorted(
+        document.parent.name
+        for document in (tree / "share").glob("*/vcpkg.spdx.json")
+        if not document.parent.name.startswith("vcpkg-")
+    )
     if not installed:
         raise ValueError("vcpkg installed no port")
     unreviewed = [port for port in installed if port not in reviewed]

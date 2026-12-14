@@ -34,6 +34,25 @@ those responsibilities or make all vendor distributions interchangeable.
 - Formula synchronization tracked versions but could not eliminate maintenance of
   upstream compiler fixes and dependency recipes.
 
+## Compiled Windows Arm64 majors
+
+No vendor builds the servers for Windows Arm64. Where a major's own source
+supports MSVC on Arm64, the `compiled` key of the Arm64 target names it, and the
+plan gives it the `source` engine on that key's runner instead of the emulated x64
+archive. The plan takes the upstream source release of the Homebrew version, with
+Homebrew's checksum when it names the same file, and its fingerprint covers that
+checksum, the vcpkg release the libraries come from, the parser generator and the
+builder itself (`native_packages/windows_source.py`).
+
+The job compiles vcpkg's ports for a release-only triplet, then the service, runs
+the service's own regression suites against the build, and installs it in the
+vendor archive's layout. vcpkg keeps a binary archive per port ABI, which the
+workflow caches, so an unchanged library is not compiled again. Verification runs
+on the same runner: every EXE and DLL must be an image of the target machine, then
+the archive is extracted to a path with spaces and the server is initialized,
+started, queried and dumped. A pull request plans these packages too, since they
+are compiled rather than repackaged.
+
 ## Input and output contracts
 
 A plan records the selected service major, exact version, OS/architecture, formula,
