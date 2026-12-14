@@ -264,8 +264,13 @@ def copy_runtime(destination, arch):
     for version in reversed(versions):
         folders = sorted((version / REDIST_ARCHITECTURES[arch]).glob("Microsoft.VC*.CRT"))
         if folders:
+            from runtime_packages.smoke import WINDOWS_MACHINES, portable_machine
+
+            # The Arm64 folder also holds x64 DLLs, such as vcruntime140_1.dll,
+            # for the x64 code of an Arm64EC process: they are left out.
             for library in sorted(folders[-1].glob("*.dll")):
-                shutil.copy2(library, destination / library.name)
+                if portable_machine(library) == WINDOWS_MACHINES[arch]:
+                    shutil.copy2(library, destination / library.name)
             return version.name
     raise ValueError(f"Visual Studio redistributes no {arch} C runtime under {redist}")
 
