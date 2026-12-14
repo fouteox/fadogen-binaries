@@ -15,6 +15,18 @@ release of the same major that exists, from the vendor's release list or the
 published catalogue, and reports the lag in the run summary. The next scheduled
 plan picks the Homebrew version up once the vendor publishes it.
 
+A Windows package is the vendor archive under Fadogen's root directory, minus the
+top-level entries `EXCLUDED` in `native_packages/vendor.py` names. EnterpriseDB's
+PostgreSQL archive bundles pgAdmin 4 up to PostgreSQL 18, a graphical client with
+its own Python whose files are the only unsigned ones of the archive, which Smart
+App Control refuses to load. It is left out with its license files, and so are the
+documentation sources and C headers, as the Homebrew packages leave out `doc` and
+`include`. `bin`, `lib`, `share` and StackBuilder stay as EnterpriseDB ships them,
+and the other services keep every vendor file. The Windows gate refuses an archive
+that still holds an excluded entry. The packager digest of the Windows targets
+covers `vendor.py` and the downloader script, so changing the list repackages every
+Windows archive on the next production run.
+
 The removed implementation maintained service recipes, transitive dependency
 recipes, source patches, upstream recipe synchronization, duplicate bottle/source
 builders and tests of those obsolete paths. The remaining maintenance includes

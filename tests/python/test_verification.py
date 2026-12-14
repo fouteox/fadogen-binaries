@@ -106,7 +106,7 @@ class VerificationTests(unittest.TestCase):
                 if machine == 0x8664:
                     self.assertEqual(
                         verify_windows({"service": "redis", "version": "8.10.1"}, archive)["tests"],
-                        ["zip-integrity", "required-PE-x64-executables"],
+                        ["zip-integrity", "excluded-entries-absent", "required-PE-x64-executables"],
                     )
                 else:
                     with self.assertRaisesRegex(ValueError, "x64"):
