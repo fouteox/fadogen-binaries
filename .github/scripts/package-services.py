@@ -22,6 +22,13 @@ from native_packages.planning import (
 from native_packages.smoke import verify
 from native_packages.storage import Store, preview_catalogue
 from native_packages.vendor import VendorSources, build_windows, verify_windows
+from native_packages.windows_source import (
+    build_windows_source,
+    source_release,
+    verify_windows_source,
+)
+from native_packages.windows_source import components as source_components
+from native_packages.windows_source import packager_digest as source_packager_digest
 from runtime_packages.sources import SourceCache
 
 CONFIG = Path(__file__).resolve().parent.parent / "config/services.json"
@@ -76,8 +83,6 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                 continue
             lifecycle.append(maintained(service, major, formula))
             for target in config["targets"]:
-                if args.native_only and target["engine"] != "homebrew":
-                    continue
                 if args.os and target["os"] != args.os:
                     continue
                 if args.arch and target["arch"] != args.arch:
@@ -85,7 +90,14 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                 if service in target.get("exclude", []):
                     continue
                 package = {key: target[key] for key in ["os", "arch", "runner", "engine"]}
-                if target.get("emulated"):
+                compiled = target.get("compiled", {})
+                if major in compiled.get("services", {}).get(service, []):
+                    # No vendor builds this major for the target, but its
+                    # source supports it: compile it on the target itself.
+                    package.update(engine="source", runner=compiled["runner"])
+                if args.native_only and package["engine"] == "vendor":
+                    continue
+                if package["engine"] == "vendor" and target.get("emulated"):
                     # No upstream builds the target: it serves the x64 archive, which
                     # Windows on Arm runs under emulation, and the catalogue says so.
                     package["emulated"] = True
@@ -96,7 +108,16 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                     formula=formula["name"],
                 )
                 try:
-                    if target["engine"] == "homebrew":
+                    if package["engine"] == "source":
+                        source = source_release(service, package["version"], formula, digest_of)
+                        package.update(
+                            source=source,
+                            components=source_components(service, package["version"], source, target["arch"]),
+                        )
+                        package["corresponding_sources"] = vendor_sources(
+                            service, package["version"], target["licenses"][service], formula, digest_of
+                        )
+                    elif target["engine"] == "homebrew":
                         package["components"] = api.closure(formula["name"], target["tags"])
                         package["corresponding_sources"] = homebrew_sources.closure(
                             package["components"], target["tags"]
@@ -124,7 +145,9 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                     continue
                 package["packager"] = (
                     packager_digest()
-                    if target["engine"] == "homebrew"
+                    if package["engine"] == "homebrew"
+                    else source_packager_digest()
+                    if package["engine"] == "source"
                     else digest(
                         {
                             str(path.name): file_digest(path)
@@ -206,6 +229,8 @@ def package_command(args):
         result = build(
             package, args.output, args.cache, signing_identity=args.signing_identity, keychain=args.keychain
         )
+    elif package["engine"] == "source":
+        result = build_windows_source(package, args.output, args.cache)
     else:
         result = build_windows(package, args.output)
     write_json(Path(args.output) / (args.id + ".json"), result)
@@ -222,6 +247,9 @@ def verify_command(args):
         raise ValueError("Archive changed before verification")
     if package["engine"] == "homebrew":
         report = verify(receipt, archive, Path(args.output) / (args.id + "-evidence"))
+    elif package["engine"] == "source":
+        report = verify_windows_source(package, archive, Path(args.output) / (args.id + "-evidence"))
+        write_json(Path(args.output) / (args.id + "-evidence") / "result.json", report)
     else:
         report = verify_windows(package, archive)
         write_json(Path(args.output) / (args.id + "-evidence") / "result.json", report)

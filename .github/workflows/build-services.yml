@@ -91,8 +91,8 @@ jobs:
             read -r -a services <<< "$FORCE"
             args+=(--force "${services[@]}")
           fi
-          # Windows retains its vendor sources; PR runtime qualification covers
-          # the Unix engines replaced here. Windows retains a structural gate.
+          # A vendor archive is a repackage with a structural gate only: a PR
+          # qualifies the Homebrew and source engines, which run what they build.
           [[ "$EVENT" != pull_request ]] || args+=(--native-only)
           uv run --locked --no-dev python .github/scripts/package-services.py plan "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -107,7 +107,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should-build == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    # A source engine compiles its libraries, then the service, and runs its
+    # regression suite.
+    timeout-minutes: ${{ matrix.engine == 'source' && 150 || 35 }}
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       id-token: write
@@ -136,10 +141,22 @@ jobs:
         with:
           certificate: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           password: ${{ secrets.P12_PASSWORD }}
+      # vcpkg's binary archives, by port ABI: a source engine compiles only the
+      # libraries whose inputs changed since a previous run.
+      - name: Restore the compiled libraries
+        if: matrix.engine == 'source'
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ runner.arch }}-
       - name: Assemble the planned runtime
         env:
           PACKAGE_ID: ${{ matrix.id }}
           TARGET_OS: ${{ matrix.os }}
+          ENGINE: ${{ matrix.engine }}
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
           PUBLISH: ${{ needs.plan.outputs.publish }}
           SIGNING_IDENTITY: ${{ needs.plan.outputs.publish == 'true' && secrets.SIGNING_IDENTITY || '' }}
         run: |
@@ -148,7 +165,17 @@ jobs:
             : "${SIGNING_IDENTITY:?Missing Developer ID signing identity}"
             args+=(--signing-identity "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
           fi
-          uv run --locked --no-dev python .github/scripts/package-services.py build "${args[@]}"
+          groups=()
+          [[ "$ENGINE" != source ]] || groups+=(--group windows-build)
+          uv run --locked --no-dev "${groups[@]}" python .github/scripts/package-services.py build "${args[@]}"
+      # Saved even when the service fails to build, so the next attempt does
+      # not compile the libraries again.
+      - name: Save the compiled libraries
+        if: always() && matrix.engine == 'source' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
       - name: Make Linuxbrew unavailable on the disposable runner
         if: matrix.os == 'linux'
         run: |

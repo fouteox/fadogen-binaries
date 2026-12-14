@@ -33,6 +33,10 @@
     {
       "os": "windows", "arch": "arm64", "runner": "ubuntu-24.04",
       "engine": "vendor", "exclude": ["valkey"], "emulated": true,
+      "compiled": {
+        "runner": "windows-11-arm",
+        "services": { "postgresql": ["19"] }
+      },
       "licenses": {
         "mariadb": "GPL-2.0-only",
         "mysql": "GPL-2.0-only WITH Universal-FOSS-exception-1.0",

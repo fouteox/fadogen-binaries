@@ -16,10 +16,26 @@ packager and publisher; PHP reuses its verification and publication workflow.
 | Redis | 8 | Homebrew | Homebrew | Existing community source |
 | Valkey | 9 | Homebrew | Homebrew | Unavailable |
 
-Windows Arm64 has its own catalogue, `metadata-services-windows-arm64.json`, which
-serves the Windows x86_64 archive of each service, every entry marked `"emulated":
-true`: no upstream builds these servers for Windows Arm64, and Windows on Arm runs
-the x64 builds under emulation.
+Windows Arm64 has its own catalogue, `metadata-services-windows-arm64.json`. No
+vendor builds these servers for Windows Arm64. A major whose source supports MSVC
+on Arm64 is compiled from its upstream source release on the `windows-11-arm`
+runner, the majors that the `compiled` key of the Arm64 target lists. Every other
+entry serves the Windows x86_64 archive, marked `"emulated": true`, which Windows
+on Arm runs under emulation.
+
+| Service | Native on Windows Arm64 | Why the other majors stay emulated |
+| --- | --- | --- |
+| PostgreSQL | 19, compiled with Meson and MSVC against vcpkg's OpenSSL, ICU, libxml2, libxslt, LZ4, Zstandard and zlib, after its regression and isolation suites pass | MSVC on AArch64, and the memory barriers it needed, entered PostgreSQL in 19 only |
+| MariaDB | None yet | |
+| MySQL | None | Oracle does not support the platform, and the community patches were never merged |
+| Redis | None | The Windows port runs on Cygwin or MSYS2, which have no Arm64 port |
+
+A compiled archive keeps the layout of the vendor's x64 archive, holds every
+library it loads, all checked to be Arm64 images, and the license text of each
+in `licenses/`. Its libraries are all under permissive licenses, and the build
+refuses a vcpkg port whose reviewed license is missing or copyleft. Before
+publication, the archive is extracted to a path with spaces on `windows-11-arm`,
+then initialized, started, queried and dumped as the application does.
 
 `.github/config/services.json` is the catalogue. The resolver picks the highest
 published formula within each configured major: MySQL 8 can resolve to `mysql@8.4`
