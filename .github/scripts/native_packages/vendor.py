@@ -18,8 +18,34 @@ from .planning import archive_name
 EXECUTABLES = {
     "mariadb": ["bin/mariadbd.exe", "bin/mariadb.exe", "bin/mysql_install_db.exe"],
     "mysql": ["bin/mysqld.exe", "bin/mysql.exe"],
-    "postgresql": ["bin/postgres.exe", "bin/initdb.exe", "bin/psql.exe"],
+    "postgresql": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/psql.exe",
+        "bin/pg_ctl.exe",
+        "bin/pg_dump.exe",
+        "bin/pg_restore.exe",
+        "bin/pg_isready.exe",
+    ],
     "redis": ["redis-server.exe", "redis-cli.exe"],
+}
+
+# Top-level entries of a vendor archive that Fadogen never uses, left out of
+# its Windows package. EnterpriseDB bundles pgAdmin 4 with PostgreSQL 18 and
+# older: a complete graphical client with its own Python, whose 44 executables
+# and libraries are the only unsigned files of the archive. Smart App Control
+# refuses to load an unsigned binary, and pgAdmin is most of the archive's size.
+# Its license files go with it. The documentation sources and C headers are
+# dropped as the Homebrew packages drop doc and include (layout.runtime_files).
+# bin, lib, share and StackBuilder stay as EnterpriseDB signs them.
+EXCLUDED = {
+    "postgresql": [
+        "pgAdmin 4",
+        "pgAdmin_license.txt",
+        "pgAdmin_3rd_party_licenses.txt",
+        "doc",
+        "include",
+    ],
 }
 
 REDIS_RELEASES = "https://api.github.com/repos/zkteco-home/redis-windows/releases?per_page=100"
@@ -118,6 +144,10 @@ def verify_windows(package, archive):
                 raise ValueError(f"Unsafe Windows archive member: {name}")
         if source.testzip() is not None:
             raise ValueError("Corrupt Windows archive")
+        top_level = {PurePosixPath(name).relative_to(prefix).parts[:1] for name in source.namelist()}
+        for excluded in EXCLUDED.get(package["service"], []):
+            if (excluded,) in top_level:
+                raise ValueError(f"Excluded vendor entry was packaged: {excluded}")
         for executable in EXECUTABLES[package["service"]]:
             path = str(prefix / executable)
             if path not in source.namelist():
@@ -134,7 +164,7 @@ def verify_windows(package, archive):
     return {
         "archive_sha256": file_digest(archive),
         "pass": True,
-        "tests": ["zip-integrity", "required-PE-x64-executables"],
+        "tests": ["zip-integrity", "excluded-entries-absent", "required-PE-x64-executables"],
         "level": "structural-only",
     }
 
@@ -148,7 +178,15 @@ def build_windows(package, output):
         if (upstream["url"], upstream["root"]) != vendor_source(package["service"], package["version"]):
             raise ValueError(f"Windows source differs from its version: {package['id']}")
         run(
-            ["bash", script, package["service"], package["version"], upstream["url"], upstream["root"]],
+            [
+                "bash",
+                script,
+                package["service"],
+                package["version"],
+                upstream["url"],
+                upstream["root"],
+                *EXCLUDED.get(package["service"], []),
+            ],
             cwd=directory,
         )
         source = Path(directory) / f"{package['service']}-{package['version']}-windows-x86_64.zip"
