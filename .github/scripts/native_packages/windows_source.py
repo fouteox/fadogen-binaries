@@ -9,9 +9,11 @@ EnterpriseDB's `pgsql` directory, so the application finds `bin`, `lib` and
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -103,6 +105,18 @@ MESON_OPTIONS = {
 TEST_SUITES = {"postgresql": ["setup", "regress", "isolation"]}
 
 
+PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
+
+
+def build_tools():
+    """The Meson and Ninja the build runs, as pyproject.toml pins them for uv.lock."""
+    pins = tomllib.loads(PYPROJECT.read_text())["dependency-groups"]["windows-build"]
+    tools = dict(pin.split("==") for pin in pins)
+    if set(tools) != {"meson", "ninja"}:
+        raise ValueError(f"The windows-build group pins {sorted(tools)}, not meson and ninja")
+    return tools
+
+
 def packager_digest():
     return digest({"windows_source.py": file_digest(Path(__file__))})
 
@@ -134,7 +148,7 @@ def components(service, version, source, arch):
         },
         {"name": "win_flex_bison", "version": "2.5.25", "sha256": WIN_FLEX_BISON["sha256"], "role": "tool"},
         {"name": "triplet", "version": VCPKG_TRIPLETS[arch], "role": "target"},
-    ]
+    ] + [{"name": name, "version": pin, "role": "tool"} for name, pin in sorted(build_tools().items())]
 
 
 def _environment():
@@ -214,6 +228,101 @@ def port_licenses(tree, reviewed=PORT_LICENSES):
         if copyleft(license, port):
             raise ValueError(f"vcpkg port {port} is under a copyleft license: {license}")
     return licenses
+
+
+# The C and C++ runtime DLLs Microsoft lets an application carry beside it, so
+# the archive runs where no Visual C++ Redistributable is installed.
+RUNTIME_PREFIXES = ("vcruntime", "msvcp", "concrt", "vccorlib")
+REDIST_ARCHITECTURES = {"arm64": "arm64"}
+
+
+def visual_studio():
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    result = subprocess.run(
+        [str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    installation = Path(result.stdout.strip())
+    if not installation.is_dir():
+        raise ValueError("vswhere names no Visual Studio installation")
+    return installation
+
+
+def copy_runtime(destination, arch):
+    """Copy the newest Visual C++ runtime of `arch` that Visual Studio redistributes into `destination`.
+
+    Returns the redistributable's version, which PROVENANCE.json records.
+    """
+    redist = visual_studio() / "VC/Redist/MSVC"
+    versions = sorted(
+        (path for path in redist.iterdir() if re.fullmatch(r"\d+(?:\.\d+)+", path.name)),
+        key=lambda path: [int(part) for part in path.name.split(".")],
+    )
+    for version in reversed(versions):
+        folders = sorted((version / REDIST_ARCHITECTURES[arch]).glob("Microsoft.VC*.CRT"))
+        if folders:
+            for library in sorted(folders[-1].glob("*.dll")):
+                shutil.copy2(library, destination / library.name)
+            return version.name
+    raise ValueError(f"Visual Studio redistributes no {arch} C runtime under {redist}")
+
+
+def imported_libraries(path):
+    """The DLL names a PE image imports, read from its import directory."""
+    data = path.read_bytes()
+    offset = struct.unpack_from("<I", data, 0x3C)[0]
+    sections = struct.unpack_from("<H", data, offset + 6)[0]
+    optional_size = struct.unpack_from("<H", data, offset + 20)[0]
+    optional = offset + 24
+    magic = struct.unpack_from("<H", data, optional)[0]
+    directories = optional + (112 if magic == 0x20B else 96)
+    import_rva = struct.unpack_from("<I", data, directories + 8)[0]
+    table = optional + optional_size
+    mapping = [struct.unpack_from("<8xIIII", data, table + 40 * index) for index in range(sections)]
+
+    def file_offset(rva):
+        for virtual_size, address, raw_size, raw in mapping:
+            if address <= rva < address + max(virtual_size, raw_size):
+                return raw + rva - address
+        raise ValueError(f"{path.name}: RVA 0x{rva:x} lies in no section")
+
+    names = []
+    if not import_rva:
+        return names
+    entry = file_offset(import_rva)
+    while True:
+        lookup, _, _, name, thunk = struct.unpack_from("<IIIII", data, entry)
+        if not (lookup or name or thunk):
+            return names
+        start = file_offset(name)
+        names.append(data[start : data.index(b"\0", start)].decode("ascii"))
+        entry += 20
+
+
+def verify_imports(root, evidence, system=None):
+    """Refuse an image importing a DLL that neither the archive nor Windows itself provides.
+
+    A runner has the Visual C++ Redistributable installed, a user's machine may
+    not: a runtime DLL must come from the archive even when System32 has one.
+    Extension DLLs in `lib` load in the server's process, whose own directory
+    is `bin`.
+    """
+    system = Path(system or Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+    images = [path for path in sorted(root.rglob("*")) if path.suffix.lower() in {".exe", ".dll"}]
+    shipped = {path.name.lower() for path in (root / "bin").iterdir()}
+    missing = {}
+    for image in images:
+        for name in imported_libraries(image):
+            lower = name.lower()
+            if lower in shipped or lower.startswith(("api-ms-", "ext-ms-")):
+                continue
+            if not lower.startswith(RUNTIME_PREFIXES) and (system / name).is_file():
+                continue
+            missing.setdefault(image.relative_to(root).as_posix(), []).append(name)
+    write_json(evidence / "imports.json", {"images": len(images), "unresolved": missing})
+    require(not missing, f"Images import DLLs the archive does not ship: {missing}")
 
 
 def extract_source(archive, destination, root):
@@ -297,6 +406,7 @@ def build_postgresql(package, work, cache):
         library.unlink()
     for library in sorted((libraries / "bin").glob("*.dll")):
         shutil.copy2(library, prefix / "bin" / library.name)
+    runtime = copy_runtime(prefix / "bin", package["arch"])
     notices = prefix / "licenses"
     notices.mkdir()
     shutil.copy2(source / "COPYRIGHT", notices / "postgresql.txt")
@@ -305,7 +415,7 @@ def build_postgresql(package, work, cache):
         if not copyright_file.is_file():
             raise ValueError(f"vcpkg installed no copyright file for {port}")
         shutil.copy2(copyright_file, notices / f"{port}.txt")
-    return prefix, licenses
+    return prefix, licenses, runtime
 
 
 BUILDERS = {"postgresql": build_postgresql}
@@ -320,7 +430,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
     # MAX_PATH in the regression suite's output.
     work = Path(tempfile.mkdtemp(prefix="src-", dir=os.environ.get("RUNNER_TEMP")))
     try:
-        prefix, licenses = BUILDERS[package["service"]](package, work, cache)
+        prefix, licenses, runtime = BUILDERS[package["service"]](package, work, cache)
         write_json(
             prefix / "PROVENANCE.json",
             {
@@ -331,6 +441,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
                 "libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses},
                 "deps": package["deps"],
                 "packager": package["packager"],
+                "visual_c_runtime": runtime,
                 "repository": REPOSITORY,
                 "modifications": "None to the source: compiled with MSVC for Windows Arm64.",
             },
@@ -509,12 +620,13 @@ def verify_windows_source(package, archive, evidence):
             source.extractall(scratch / "install")
         root = scratch / "install" / prefix
         verify_windows_machines(root, package["arch"], evidence)
+        verify_imports(root, evidence)
         tests = SMOKES[package["service"]](root, scratch, evidence)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return {
         "archive_sha256": file_digest(archive),
         "pass": True,
-        "tests": ["zip-integrity", f"PE-{package['arch']}-images", *tests],
+        "tests": ["zip-integrity", f"PE-{package['arch']}-images", "PE-imports-shipped", *tests],
         "level": "functional",
     }

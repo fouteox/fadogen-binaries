@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -18,9 +19,12 @@ from native_packages.vendor import VendorSources, vendor_source
 from native_packages.windows_source import (
     PORT_LICENSES,
     VCPKG_PORTS,
+    build_tools,
+    imported_libraries,
     packager_digest,
     port_licenses,
     source_release,
+    verify_imports,
 )
 from test_planning import formula
 
@@ -159,6 +163,68 @@ class PortLicenseTests(unittest.TestCase):
         ports = VCPKG_PORTS["postgresql"]
         self.assertIn("libxml2[core,zlib]", ports)
         self.assertIn("libxslt[core]", ports)
+
+
+def pe_image(imports):
+    """A minimal PE32+ Arm64 image whose one section holds an import directory naming `imports`."""
+    section = bytearray(0x200)
+    names = 20 * (len(imports) + 1)
+    for index, name in enumerate(imports):
+        struct.pack_into("<IIIII", section, 20 * index, 1, 0, 0, 0x1000 + names, 1)
+        section[names : names + len(name) + 1] = name.encode() + b"\0"
+        names += len(name) + 1
+    image = bytearray(0x200)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x40)
+    image[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", image, 0x44, 0xAA64, 1, 0, 0, 0, 240, 0x22)
+    struct.pack_into("<H", image, 0x58, 0x20B)
+    struct.pack_into("<II", image, 0x58 + 112 + 8, 0x1000, 20 * (len(imports) + 1))
+    struct.pack_into("<8sIIII", image, 0x58 + 240, b".idata", 0x200, 0x1000, 0x200, 0x200)
+    return bytes(image + section)
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "archive"
+        self.system = Path(temporary.name) / "System32"
+        for folder in [self.root / "bin", self.root / "lib", self.system]:
+            folder.mkdir(parents=True)
+        (self.system / "KERNEL32.dll").touch()
+        (self.system / "VCRUNTIME140.dll").touch()
+
+    def test_the_import_directory_is_read(self):
+        path = self.root / "bin/postgres.exe"
+        path.write_bytes(pe_image(["KERNEL32.dll", "libssl-3-arm64.dll"]))
+        self.assertEqual(imported_libraries(path), ["KERNEL32.dll", "libssl-3-arm64.dll"])
+
+    def test_shipped_and_system_libraries_resolve(self):
+        (self.root / "bin/postgres.exe").write_bytes(
+            pe_image(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-runtime-l1-1-0.dll"])
+        )
+        (self.root / "bin/VCRUNTIME140.dll").write_bytes(pe_image(["KERNEL32.dll"]))
+        (self.root / "lib/pgcrypto.dll").write_bytes(pe_image(["postgres.exe", "VCRUNTIME140.dll"]))
+        verify_imports(self.root, self.root.parent, self.system)
+
+    def test_a_runtime_only_the_machine_has_is_refused(self):
+        (self.root / "bin/postgres.exe").write_bytes(pe_image(["KERNEL32.dll", "VCRUNTIME140.dll"]))
+        with self.assertRaisesRegex(RuntimeError, "VCRUNTIME140"):
+            verify_imports(self.root, self.root.parent, self.system)
+
+    def test_a_library_nobody_ships_is_refused(self):
+        (self.root / "bin/postgres.exe").write_bytes(pe_image(["libintl-8.dll"]))
+        with self.assertRaisesRegex(RuntimeError, "libintl"):
+            verify_imports(self.root, self.root.parent, self.system)
+
+
+class BuildToolTests(unittest.TestCase):
+    def test_the_locked_meson_and_ninja_enter_the_fingerprint(self):
+        tools = build_tools()
+        self.assertEqual(set(tools), {"meson", "ninja"})
+        rows = cli.source_components("postgresql", "19.1", {"sha256": "c" * 64}, "arm64")
+        self.assertEqual({row["name"]: row["version"] for row in rows if row["name"] in tools}, tools)
 
 
 if __name__ == "__main__":
