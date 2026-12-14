@@ -43,7 +43,8 @@ jobs:
           perl -v | head -3 || true
           ls /c/Strawberry 2>/dev/null | head || echo no strawberry
           nproc || true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
@@ -52,6 +53,14 @@ jobs:
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
         run: time uv run --locked --no-dev --group windows-build python .github/scripts/package-services.py build --plan package-plan.json --id postgresql-19-windows-arm64 --output dist
+      # Saved even when the service fails to build, so the next attempt does
+      # not compile the libraries again.
+      - name: Save the compiled libraries
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
       - name: Verify
         run: time uv run --locked --no-dev python .github/scripts/package-services.py verify --plan package-plan.json --id postgresql-19-windows-arm64 --output dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

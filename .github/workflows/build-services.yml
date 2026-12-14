@@ -145,7 +145,8 @@ jobs:
       # libraries whose inputs changed since a previous run.
       - name: Restore the compiled libraries
         if: matrix.engine == 'source'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
@@ -167,6 +168,14 @@ jobs:
           groups=()
           [[ "$ENGINE" != source ]] || groups+=(--group windows-build)
           uv run --locked --no-dev "${groups[@]}" python .github/scripts/package-services.py build "${args[@]}"
+      # Saved even when the service fails to build, so the next attempt does
+      # not compile the libraries again.
+      - name: Save the compiled libraries
+        if: always() && matrix.engine == 'source' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
       - name: Make Linuxbrew unavailable on the disposable runner
         if: matrix.os == 'linux'
         run: |
