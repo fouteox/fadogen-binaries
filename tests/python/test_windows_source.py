@@ -21,6 +21,7 @@ from native_packages.windows_source import (
     VCPKG_PORTS,
     build_tools,
     imported_libraries,
+    mysql_test_failures,
     packager_digest,
     parser_outputs,
     port_licenses,
@@ -117,6 +118,58 @@ class SourcePlanTests(unittest.TestCase):
         before = self.plan("arm64")["19"]["deps"]
         write_json(self.directory / "api/postgresql@19.json", postgresql("19", "19.2"))
         self.assertNotEqual(self.plan("arm64")["19"]["deps"], before)
+
+
+class MariaDBPlanTests(unittest.TestCase):
+    def test_every_mariadb_major_compiles_with_its_source_mirrored(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        tarball = "https://archive.mariadb.org/mariadb-{0}/source/mariadb-{0}.tar.gz"
+        for name, version in [
+            ("mariadb@10.11", "10.11.20"),
+            ("mariadb@11.8", "11.8.10"),
+            ("mariadb", "12.3.4"),
+        ]:
+            siblings = ["mariadb@10.11", "mariadb@11.8"] if name == "mariadb" else []
+            document = formula(name, version, license="GPL-2.0-only", siblings=siblings)
+            document["urls"] = {"stable": {"url": tarball.format(version), "checksum": "e" * 64}}
+            write_json(directory / f"api/{name}.json", document)
+        (directory / "metadata").mkdir()
+        arguments = cli.parser().parse_args(
+            [
+                "plan",
+                "--output",
+                str(directory / "plan.json"),
+                "--metadata",
+                str(directory / "metadata"),
+                "--api-directory",
+                str(directory / "api"),
+                "--services",
+                "mariadb",
+                "--os",
+                "windows",
+                "--arch",
+                "arm64",
+                "--native-only",
+            ]
+        )
+        resolver = VendorSources(probe=lambda url: True, releases=lambda service: [])
+        with redirect_stdout(io.StringIO()):
+            cli.plan(arguments, sources=resolver, digest_of=self.fail)
+        packages = read_json(directory / "plan.json")["packages"]
+        self.assertEqual(sorted(package["major"] for package in packages), ["10", "11", "12"])
+        for package in packages:
+            self.assertEqual(package["engine"], "source")
+            self.assertNotIn("emulated", package)
+            self.assertEqual(package["source"]["url"], tarball.format(package["version"]))
+            # GPL: the source the archive is built from is mirrored beside it.
+            self.assertEqual(
+                [row["upstream"] for row in package["corresponding_sources"]], [package["source"]["url"]]
+            )
+            names = [row["name"] for row in package["components"]]
+            self.assertIn("architecture", names)
+            self.assertNotIn("vcpkg", names)
 
 
 class SourceReleaseTests(unittest.TestCase):
@@ -246,6 +299,31 @@ class ParserTests(unittest.TestCase):
     def test_a_build_without_parsers_is_refused(self):
         with self.assertRaises(ValueError):
             parser_outputs([], Path("/b"))
+
+
+class MysqlTestRunTests(unittest.TestCase):
+    REPORT = """main.alter_table                         w1 [ pass ]    120
+main.alter_table-big                     [ skipped ]  Test needs --big-test
+main.mysql_client_test_comp              w3 [ fail ]
+main.mysqldump-system 'win'              w1 [ pass ]    632
+main.mysql_client_test_comp              w3 [ retry-pass ]  36207
+main.flaky                               w2 [ fail ]
+main.flaky                               w2 [ retry-fail ]
+Completed: Failed 3/4 tests, 75.00% were successful.
+"""
+
+    def test_a_test_whose_last_attempt_failed_fails_and_a_retry_pass_does_not(self):
+        self.assertEqual(mysql_test_failures(self.REPORT), ["main.flaky"])
+
+    def test_a_run_without_its_summary_fails(self):
+        with self.assertRaises(ValueError):
+            mysql_test_failures(self.REPORT.replace("Completed:", "Aborted:"))
+
+    def test_a_run_that_passed_nothing_fails(self):
+        with self.assertRaises(ValueError):
+            mysql_test_failures(
+                "main.a  [ skipped ]  Requires debug build\nCompleted: All 0 tests were successful.\n"
+            )
 
 
 class BuildToolTests(unittest.TestCase):

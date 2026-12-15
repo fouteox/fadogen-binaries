@@ -26,7 +26,7 @@ on Arm runs under emulation.
 | Service | Native on Windows Arm64 | Why the other majors stay emulated |
 | --- | --- | --- |
 | PostgreSQL | 19, compiled with Meson and MSVC against vcpkg's OpenSSL, ICU, libxml2, libxslt, LZ4, Zstandard and zlib, after its regression and isolation suites pass | MSVC on AArch64, and the memory barriers it needed, entered PostgreSQL in 19 only |
-| MariaDB | None yet | |
+| MariaDB | 10, 11 and 12, compiled with CMake and MSVC, bundling wolfSSL, zlib and PCRE2 as its x64 archive does, after the `main` suite of mysql-test-run passes | |
 | MySQL | None | Oracle does not support the platform, and the community patches were never merged |
 | Redis | None | The Windows port runs on Cygwin or MSYS2, which have no Arm64 port |
 
@@ -35,7 +35,7 @@ library it loads, all checked to be Arm64 images, and the license text of each
 in `licenses/`. Its libraries are all under permissive licenses, and the build
 refuses a vcpkg port whose reviewed license is missing or copyleft. Before
 publication, the archive is extracted to a path with spaces on `windows-11-arm`,
-then initialized, started, queried and dumped as the application does.
+then initialized, started, queried and dumped as the application does, MariaDB 11 and 12 over TLS.
 
 `.github/config/services.json` is the catalogue. The resolver picks the highest
 published formula within each configured major: MySQL 8 can resolve to `mysql@8.4`

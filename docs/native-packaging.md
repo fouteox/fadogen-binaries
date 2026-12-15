@@ -57,7 +57,7 @@ checksum, the vcpkg release the libraries come from, the parser generator and th
 builder itself (`native_packages/windows_source.py`).
 
 The job compiles vcpkg's ports for a release-only triplet, then the service, runs
-the service's own regression suites against the build, and installs it in the
+the service's own regression suites against the build (a test that `mysql-test-run` passes on its retry counts as passed, one whose last attempt fails fails the build), and installs it in the
 vendor archive's layout. vcpkg keeps a binary archive per port ABI, which the
 workflow caches, so an unchanged library is not compiled again. Verification runs
 on the same runner: every EXE and DLL must be an image of the target machine, then
