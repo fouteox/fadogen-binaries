@@ -35,7 +35,7 @@
       "engine": "vendor", "exclude": ["valkey"], "emulated": true,
       "compiled": {
         "runner": "windows-11-arm",
-        "services": { "postgresql": ["19"] }
+        "services": { "mariadb": ["10", "11", "12"], "postgresql": ["19"] }
       },
       "licenses": {
         "mariadb": "GPL-2.0-only",
