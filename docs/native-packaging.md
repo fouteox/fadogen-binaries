@@ -238,6 +238,86 @@ catalogue of the bucket and deletes the `sources/` keys that none lists. The ser
 utility and PHP publication jobs share one concurrency group, so no cleanup reads a
 catalogue that another publication is replacing.
 
+## Signing Windows images
+
+Smart App Control loads no executable or DLL that is neither signed by an authority
+Microsoft recognizes nor known to its cloud reputation, and it checks every DLL a
+process loads. Catalogue
+files (`.cat`) are no way out: installing one needs administrator rights and is
+meant for managed machines. `native_packages/signing.py` signs the images of every
+new Windows archive, whoever builds it: the vendor repackages and the compiled
+Arm64 majors in Package Services, PHP, FrankenPHP and vp in Package Runtimes.
+
+- **Where.** The `sign` command runs in the packaging job, after the build and
+  before the verification whose digest is published, because a signature and its
+  timestamp change the bytes, so the archive's SHA-256 and its name. Only a job
+  whose package was selected reaches it: an archive whose fingerprint has not
+  changed is never rebuilt, so never signed again.
+- **What.** Every EXE and DLL without an Authenticode certificate table is signed.
+  An image its publisher signed (Microsoft's runtime, Oracle, EnterpriseDB) is
+  left as it is. Each distinct content is signed once per archive.
+- **Cache.** Each signed file is kept under `signatures/<SHA-256 of the unsigned
+  file>` in the bucket binaries.fadogen.app serves, which no cleanup touches. A
+  library shared by versions, archives or architectures (ICU, OpenSSL, Brotli,
+  nghttp2, the emulated x64 archives of Windows on Arm) takes its signature from
+  there. A cached file is used only if, its signature removed, it is byte for byte
+  the unsigned file; a signer's output is checked the same way before it is
+  cached.
+- **Signer.** The repository variable `WINDOWS_SIGNING` names it. Unset or
+  `dry-run`, the default, nothing changes: the job log, the run summary and
+  `<id>-evidence/signing.json` list what would be signed and what the cache would
+  provide. A real provider (Azure Artifact Signing, SSL.com eSigner or Certum
+  SimplySign, once one is chosen) is a class registered in `PROVIDERS`, with one
+  `sign(paths)` method that signs and timestamps a batch in place. It reads its
+  secrets from the environment, which the workflow passes only from a protected
+  GitHub environment, and prints no secret. Pull requests always run the dry run.
+  A name with no provider behind it fails the job instead of publishing unsigned
+  archives.
+- **One session at a time.** A real signing session holds a lease,
+  `signatures/lock.json`, created with a conditional write that only one job can
+  win, across jobs and workflows. The lease of a job that died is taken over after
+  thirty minutes, with a write conditional on its ETag.
+- **Turning it on.** A real signer enters the fingerprint of every Windows package
+  (`signing` beside `packager`), so setting `WINDOWS_SIGNING` rebuilds and signs
+  each Windows archive once, on the next production run, and never again until
+  the signer changes. The dry run adds nothing to the fingerprint.
+
+## Republishing Windows archives
+
+The plan rebuilds a published package when its version (`latest`) or its
+fingerprint (`deps`) differs from the catalogue, or when it is forced: Package
+Services takes `force_rebuild` (`mariadb@12 redis`), Package PHP and Package
+Runtimes take `force`, which rebuilds every package of the workflow. The
+fingerprint covers the frozen inputs and the packager digest. For Windows, that
+digest covers the downloader, `vendor.py` and `windows_files.py` for the vendor
+archives, `windows_source.py` and `windows_files.py` for the compiled ones, and
+`php.py` and `windows_files.py` for the Windows packages of PHP and FrankenPHP.
+
+So a change to what an archive keeps needs no forced run. Its merge on `main`
+starts Package Services and Package PHP, whose path filters cover the scripts.
+Every Windows package plans a new fingerprint and is rebuilt, verified, published,
+then referenced by the catalogue, and the archives it replaces are deleted after
+reconciliation. The macOS and Linux packages keep their fingerprints and are not
+rebuilt. The compiled Arm64 majors compile again, two and a half hours each at
+most, and the vendor repackages take minutes. A forced run is only for an archive
+whose fingerprint did not change.
+
+The application keeps each installation's version and archive SHA-256:
+
+- **Databases and Redis.** A changed SHA-256 for the same version is offered as an
+  update (`has_update`: `minor != latest || archive_sha256 != sha256`). On the
+  user's action, the app stops the service, downloads and checks the new archive,
+  replaces the install directory, keeps the data directory, records the new digest
+  and restarts the service. It does not initialize again. A failed digest check
+  leaves the installation as it was.
+- **PHP.** The same holds through `installed_php_versions.archive_sha256`. A row
+  installed before that column existed is offered the published archive once.
+- **FrankenPHP.** The app compares its `.archive-sha256` marker with the catalogue
+  when PHP is updated, and reinstalls on a difference.
+- **vp.** No digest is recorded, and only a newer version is offered. A republished
+  vp of the same version therefore reaches no existing installation: a signed vp
+  reaches users with its next release.
+
 ## Qualification status
 
 Local experiments and GitHub's PR jobs are separate evidence. Successful earlier

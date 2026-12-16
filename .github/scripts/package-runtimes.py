@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from native_packages.common import read_json, write_json
 from native_packages.homebrew import FormulaAPI
+from native_packages.signing import available_store, run_signing
 from native_packages.storage import Store
 from runtime_packages.build import build
 from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
@@ -80,7 +81,15 @@ def main():
     stale.add_argument("--plan", default="runtime-plan.json")
     stale.add_argument("--metadata", default="metadata/published")
     stale.add_argument("--repository", required=True)
-    for command in ["prepare", "build", "verify", "publish-archive", "stage-sources", "publish-metadata"]:
+    for command in [
+        "prepare",
+        "build",
+        "sign",
+        "verify",
+        "publish-archive",
+        "stage-sources",
+        "publish-metadata",
+    ]:
         action = commands.add_parser(command)
         action.add_argument("--plan", default="runtime-plan.json")
         action.add_argument("--output", default="dist/runtimes")
@@ -209,6 +218,11 @@ def main():
                 package, directory, args.cache, signing_identity=args.signing_identity, keychain=args.keychain
             )
         write_json(path, result)
+    elif args.command == "sign":
+        # Before the checksum is verified and published: signing changes the bytes.
+        run_signing(
+            path, directory, available_store(), evidence=directory / f"{args.id}-evidence" / "signing.json"
+        )
     else:
         result = read_json(path)
         if package["service"] in COMPILED:

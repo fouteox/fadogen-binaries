@@ -9,6 +9,7 @@ from native_packages.common import digest, file_digest
 from native_packages.copyleft import HomebrewSources, copyleft, source, unique
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
+from native_packages.signing import plan_fields as signing_fields
 
 from .bazel import CONFIG as LIBRARY_NOTICES
 from .bazel import configuration as library_configuration
@@ -220,6 +221,7 @@ def plan(config, cache, *, tools=None):
                 )
             version_key(package["version"])
             package["major"] = package["version"].split(".")[0]
+            package.update(signing_fields(package["os"]))
             package["deps"] = fingerprint(package)
             if crates is not None:
                 package["crates"] = crates

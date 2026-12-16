@@ -10,7 +10,7 @@ from .lifecycle import apply_lifecycle
 def fingerprint(package):
     inputs = {
         key: package[key]
-        for key in ["service", "major", "version", "os", "arch", "engine", "formula", "packager"]
+        for key in ["service", "major", "version", "os", "arch", "engine", "formula", "packager", "signing"]
         if key in package
     }
     # A tap commit changes for unrelated formulae. Only bottle bytes and runtime
