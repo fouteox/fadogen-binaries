@@ -172,6 +172,22 @@ class SignArchiveTests(unittest.TestCase):
         self.assertEqual(len(signer.sessions), 2)
         self.assertEqual(lock.entered, 2)
 
+    def test_a_content_another_job_signed_during_the_wait_is_not_signed_again(self):
+        cache, shared = DirectoryCache(self.directory / "cache"), image(b"icu")
+        path = archive(self.directory, {"icuuc.dll": shared, "new.dll": image(b"new")})
+
+        class OtherJobFirst(RecordingLock):
+            # While this job waits, another one signs and caches icuuc.dll.
+            def __enter__(self):
+                cache.put(hashlib.sha256(shared).hexdigest(), signed_copy(shared))
+                return super().__enter__()
+
+        signer = FakeSigner()
+        report = sign_archive(path, signer, cache, OtherJobFirst())
+        self.assertEqual(signer.sessions, [["new.dll"]])
+        self.assertEqual(report["cached"], ["php-8.5.13/icuuc.dll"])
+        self.assertEqual(report["signed"], ["php-8.5.13/new.dll"])
+
     def test_a_signature_that_changes_the_code_or_a_wrong_cache_entry_is_refused(self):
         path = archive(self.directory, {"php-cgi.exe": image(b"code")})
         with self.assertRaisesRegex(ValueError, "did not sign"):

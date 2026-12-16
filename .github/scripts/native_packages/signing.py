@@ -328,6 +328,17 @@ def sign_archive(archive, signer, cache=None, lock=None):
         return _sorted(report)
     if pending:
         with lock or NoLock(), tempfile.TemporaryDirectory() as temporary:
+            # Another job may have signed a content while this one waited for the lease.
+            for checksum in list(pending):
+                cached = cache.get(checksum) if cache else None
+                if cached is None:
+                    continue
+                data, names = pending.pop(checksum)
+                if not signs(cached, data):
+                    raise ValueError(f"The cached signature of {checksum} does not sign that content")
+                replacements[checksum] = cached
+                report["cached"].extend(names)
+                report["signed"] = [name for name in report["signed"] if name not in names]
             paths = {}
             for checksum, (data, names) in pending.items():
                 # One file per content, under the name of its first member.
@@ -335,7 +346,8 @@ def sign_archive(archive, signer, cache=None, lock=None):
                 path.parent.mkdir()
                 path.write_bytes(data)
                 paths[checksum] = path
-            signer.sign(list(paths.values()))
+            if paths:
+                signer.sign(list(paths.values()))
             for checksum, path in paths.items():
                 signed = path.read_bytes()
                 if not signs(signed, pending[checksum][0]):
