@@ -24,6 +24,7 @@ from native_packages.download import Downloader
 from native_packages.planning import archive_name, fingerprint, identity, validate_receipt
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
 from native_packages.vendor import published
+from native_packages.windows_files import check_zip, digest_files, prune_tree
 
 from .sources import (
     SourceCache,
@@ -133,6 +134,7 @@ def php_packager_digest():
         "common.py": folder.parent / "native_packages/common.py",
         "relocate.py": folder.parent / "native_packages/relocate.py",
         "entitlements": folder.parent / "entitlements-php.plist",
+        **digest_files(),
     }
     if SPC_REGISTRY.is_file():
         root = SPC_REGISTRY.parent
@@ -1740,9 +1742,11 @@ def build_windows(package, output, cache, workspace=".cache/php-build"):
         (root / "php.exe").rename(root / "php-cli.exe")
         shutil.rmtree(root / "dev", ignore_errors=False)
         add_pecl_dlls(root / "ext", sources)
+        prune_tree("php", root)
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
         archive = output / package["filename"]
         write_windows_zip(root, root.parent, archive)
+        check_zip("php", archive, root.name)
     return finish_archive(package, archive)
 
 
@@ -1916,10 +1920,12 @@ def build_windows_sdk(package, workspace, output, cache):
         (root / "php.exe").rename(root / "php-cli.exe")
         shutil.rmtree(root / "dev", ignore_errors=True)
         copy_snapshot_pecl_dlls(package, built["pecl"], root / "ext")
+        prune_tree("php", root)
         provenance = {"recipe_commit": recipe_commit(), "simd_guards": guards, "dependencies": dependencies}
         write_json(root / "PROVENANCE.json", package | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root.parent, archive)
+        check_zip("php", archive, root.name)
     return finish_archive(package, archive)
 
 
@@ -1934,21 +1940,16 @@ VCPKG_PORT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # The embed SAPI FrankenPHP links needs none of them.
 EMBED_CLI_OBJECT = re.compile(r".*\\sapi\\cli\\.*\.obj", re.IGNORECASE)
 
-# What the thread-safe ZIP holds beside the PHP FrankenPHP loads: other
-# programs and servers, and what only a build links against. The app puts the
-# directory of FrankenPHP first on the PATH of its server, where a `php.exe`
-# would also shadow the native PHP of the version.
-THREAD_SAFE_LEFT_OUT = re.compile(
-    r"(?:[^/]+\.(?:exe|bat|phar|lib)|php8apache2_4\.dll|php8phpdbg\.dll)", re.IGNORECASE
-)
-
 
 def prune_thread_safe_tree(root):
-    """Leave in the thread-safe PHP tree only what FrankenPHP loads, and its texts."""
+    """Leave in the thread-safe PHP tree only what FrankenPHP loads, and its texts.
+
+    windows_files.py lists what is left out, frankenphp.exe and the vcpkg
+    DLLs included once they are copied in: the build prunes the tree again
+    before it writes the archive.
+    """
     shutil.rmtree(root / "dev")
-    for path in list(root.iterdir()):
-        if path.is_file() and THREAD_SAFE_LEFT_OUT.fullmatch(path.name):
-            path.unlink()
+    prune_tree("frankenphp", root)
     if not (root / "php8ts.dll").is_file() or not (root / "ext").is_dir():
         raise ValueError("The thread-safe PHP archive holds no php8ts.dll or ext directory")
 
@@ -2253,9 +2254,11 @@ def build_windows_frankenphp(package, workspace, output, cache):
             (licenses / port).mkdir()
             shutil.copyfile(Path(libraries, "share", port, "copyright"), licenses / port / "copyright")
         go_module_licenses(goroot, work / "gopath/pkg/mod", root / "frankenphp.exe", licenses / "go")
+        prune_tree("frankenphp", root)
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()} | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root, archive)
+        check_zip("frankenphp", archive, "")
     return finish_archive(package, archive)
 
 

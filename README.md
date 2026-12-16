@@ -172,8 +172,10 @@ the publisher uploads them before any catalogue refers to them, then deletes tho
 catalogue lists anymore. See [corresponding sources](docs/native-packaging.md#corresponding-sources).
 
 Pull requests run Unix packaging and runtime qualification without signing secrets,
-R2 writes or attestations. Windows keeps its existing vendor downloader and adds ZIP
-integrity, required executable and PE x64 checks. **These are structural checks, not
+R2 writes or attestations. Windows keeps its existing vendor downloader, leaves out the files
+Fadogen does not use (`native_packages/windows_files.py`, see
+[the packaging notes](docs/native-packaging.md)), and adds ZIP integrity, required
+executable, PE x64 and PE import checks. **These are structural checks, not
 Windows execution tests.** A missing release, source-only ZIP or incorrect layout
 fails instead of being published as a working runtime. The Redis community source
 is not equivalent to an official cross-platform Redis release.

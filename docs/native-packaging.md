@@ -16,16 +16,40 @@ published catalogue, and reports the lag in the run summary. The next scheduled
 plan picks the Homebrew version up once the vendor publishes it.
 
 A Windows package is the vendor archive under Fadogen's root directory, minus the
-top-level entries `EXCLUDED` in `native_packages/vendor.py` names. EnterpriseDB's
-PostgreSQL archive bundles pgAdmin 4 up to PostgreSQL 18, a graphical client with
-its own Python whose files are the only unsigned ones of the archive, which Smart
-App Control refuses to load. It is left out with its license files, and so are the
-documentation sources and C headers, as the Homebrew packages leave out `doc` and
-`include`. `bin`, `lib`, `share` and StackBuilder stay as EnterpriseDB ships them,
-and the other services keep every vendor file. The Windows gate refuses an archive
-that still holds an excluded entry. The packager digest of the Windows targets
-covers `vendor.py` and the downloader script, so changing the list repackages every
-Windows archive on the next production run.
+files `native_packages/windows_files.py` leaves out. That module is the one list,
+by service, of what every Windows archive keeps: the vendor repackages, the
+archives compiled for Windows Arm64, PHP and FrankenPHP all apply it. Smart App
+Control loads no executable or DLL that is neither signed nor known to
+Microsoft's reputation service, and it checks every DLL a process loads, so each
+unsigned image an archive carries is one more file to sign. An archive keeps what
+the application runs, the DLLs those programs import, and what a project commonly
+asks of the server; each rule says why. In short:
+
+- MariaDB keeps its server (`mariadbd.exe`, `mysqld.exe`, which
+  `mysql_install_db.exe` starts, and `server.dll`), `mysql_install_db.exe`, the
+  `mariadb`, `mariadb-dump` and `mariadb-admin` clients, `libmariadb.dll` and the
+  client authentication plugins. The `mysql*.exe` copies of the other tools, the
+  Aria and MyISAM tools, the backup, the upgrade wizard, the server plugins and
+  storage engines, the headers and the import libraries are left out.
+- PostgreSQL keeps `bin`, `lib` and `share`, without pgAdmin 4, StackBuilder and
+  the wxWidgets libraries only StackBuilder loads, the test programs of
+  PostgreSQL's own build, the documentation sources, headers, `pgxs` and the
+  import and static libraries.
+- Redis keeps `redis-server.exe` and `redis-cli.exe`.
+- PHP leaves out `phpdbg`, `php-win.exe`, `deplister.exe` and the two extensions
+  of PHP's own test suite; FrankenPHP also every program of the thread-safe ZIP
+  but `frankenphp.exe`, and the two pthreads flavours it does not import. No
+  extension the `modules` field lists is left out: that is a product decision.
+- MySQL keeps every file: Oracle signs them all.
+
+Every archive is checked after it is written: it must hold no file a rule leaves
+out, every file `REQUIRED` names, and no image importing a DLL that neither the
+archive nor Windows provides, apart from the Visual C++ runtime the vendor
+archives expect installed and a few optional runtimes, such as Firebird's client
+or the Perl, Python and Tcl of PostgreSQL's procedural languages. A rule that
+leaves out a needed library fails the build, not the user. The packager digests
+of the Windows vendor, source and PHP targets cover the module, so changing a
+rule repackages every Windows archive on the next production run.
 
 The removed implementation maintained service recipes, transitive dependency
 recipes, source patches, upstream recipe synchronization, duplicate bottle/source

@@ -154,6 +154,7 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                             for path in [
                                 CONFIG.parent.parent / "scripts/services-windows-downloader.sh",
                                 CONFIG.parent.parent / "scripts/native_packages/vendor.py",
+                                CONFIG.parent.parent / "scripts/native_packages/windows_files.py",
                             ]
                         }
                     )
