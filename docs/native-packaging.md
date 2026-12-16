@@ -36,10 +36,12 @@ asks of the server; each rule says why. In short:
   PostgreSQL's own build, the documentation sources, headers, `pgxs` and the
   import and static libraries.
 - Redis keeps `redis-server.exe` and `redis-cli.exe`.
-- PHP leaves out `phpdbg`, `php-win.exe`, `deplister.exe` and the two extensions
-  of PHP's own test suite; FrankenPHP also every program of the thread-safe ZIP
-  but `frankenphp.exe`, and the two pthreads flavours it does not import. No
-  extension the `modules` field lists is left out: that is a product decision.
+- PHP leaves out `phpdbg`, `php-win.exe`, `deplister.exe`, the two extensions of
+  PHP's own test suite, and the Firebird, SNMP and COM extensions, which neither
+  the `modules` field nor the application's `php.ini` lists; FrankenPHP also every
+  program of the thread-safe ZIP but `frankenphp.exe`, and the two pthreads
+  flavours it does not import. No extension the `modules` field lists is left out:
+  that is a product decision.
 - MySQL keeps every file: Oracle signs them all.
 
 Every archive is checked after it is written: it must hold no file a rule leaves

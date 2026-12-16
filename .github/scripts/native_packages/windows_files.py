@@ -134,6 +134,16 @@ RULES = {
         drop("php-win.exe", "The console-less CLI; Fadogen runs php-cli.exe and php-cgi.exe."),
         drop("ext/php_dl_test.dll", "An extension of PHP's own test suite."),
         drop("ext/php_zend_test.dll", "An extension of PHP's own test suite."),
+        drop(
+            "ext/php_pdo_firebird.dll",
+            "Firebird's PDO driver, which loads only beside a Firebird client the user installs; "
+            "neither the modules field nor the app's php.ini lists it.",
+        ),
+        drop("ext/php_snmp.dll", "SNMP, which neither the modules field nor the app's php.ini lists."),
+        drop(
+            "ext/php_com_dotnet.dll",
+            "COM and .NET, which neither the modules field nor the app's php.ini lists.",
+        ),
     ],
     "frankenphp": [
         keep("frankenphp.exe", "The server Fadogen starts."),
@@ -154,6 +164,16 @@ RULES = {
         drop("pthreadVSE3.dll", "See pthreadVCE3.dll."),
         drop("ext/php_dl_test.dll", "An extension of PHP's own test suite."),
         drop("ext/php_zend_test.dll", "An extension of PHP's own test suite."),
+        drop(
+            "ext/php_pdo_firebird.dll",
+            "Firebird's PDO driver, which loads only beside a Firebird client the user installs; "
+            "neither the modules field nor the app's php.ini lists it.",
+        ),
+        drop("ext/php_snmp.dll", "SNMP, which neither the modules field nor the app's php.ini lists."),
+        drop(
+            "ext/php_com_dotnet.dll",
+            "COM and .NET, which neither the modules field nor the app's php.ini lists.",
+        ),
     ],
 }
 
@@ -236,7 +256,7 @@ SYSTEM_LIBRARIES = {
 # compiled archives carry it, which windows_source.verify_imports requires.
 RUNTIME_LIBRARY = re.compile(r"(?:vcruntime140|msvcp140|concrt140|vccorlib140|ucrtbase)\w*\.dll")
 # Libraries a user installs for an optional module, which is loaded only when
-# used: Firebird's client for pdo_firebird, and the Perl, Python and Tcl of
+# used: Firebird's client for pdo_firebird, should it come back, and the Perl, Python and Tcl of
 # PostgreSQL's procedural languages.
 OPTIONAL_LIBRARIES = {
     "php": re.compile(r"fbclient\.dll"),
