@@ -164,7 +164,16 @@ class PublishedLayoutTests(unittest.TestCase):
                 self.assertIn(left_out, LAYOUTS[layout])
                 self.assertNotIn(left_out, files)
             extensions = {path for path in LAYOUTS[layout] if path.startswith("ext/")}
-            self.assertEqual(extensions - set(files), {"ext/php_dl_test.dll", "ext/php_zend_test.dll"})
+            self.assertEqual(
+                extensions - set(files),
+                {
+                    "ext/php_dl_test.dll",
+                    "ext/php_zend_test.dll",
+                    "ext/php_pdo_firebird.dll",
+                    "ext/php_snmp.dll",
+                    "ext/php_com_dotnet.dll",
+                },
+            )
 
     def test_frankenphp_keeps_the_pthreads_flavour_it_imports(self):
         for layout in ["frankenphp-8.5.13-windows-x86_64", "frankenphp-8.3.37-windows-arm64"]:
@@ -176,6 +185,9 @@ class PublishedLayoutTests(unittest.TestCase):
                 self.assertNotIn("pthreadVCE3.dll", files)
                 self.assertNotIn("pthreadVSE3.dll", files)
                 self.assertNotIn("ext/php_zend_test.dll", files)
+                for left_out in ["ext/php_pdo_firebird.dll", "ext/php_snmp.dll", "ext/php_com_dotnet.dll"]:
+                    self.assertIn(left_out, LAYOUTS[layout])
+                    self.assertNotIn(left_out, files)
 
     def test_redis_keeps_its_server_and_client(self):
         self.assertEqual(
