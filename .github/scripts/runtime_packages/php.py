@@ -125,7 +125,8 @@ FRANKENPHP_SOURCE = "https://github.com/php/frankenphp/archive/refs/tags/v{versi
 LINUX_CONFIGURE_VARIABLES = "ac_cv_have_decl_epoll_pwait2=no"
 
 
-def php_packager_digest():
+def php_packager_digest(*, windows=False):
+    """The digest of what builds a PHP package; a Windows package's also covers what it leaves out."""
     folder = Path(__file__).parent
     files = {
         "php.py": folder / "php.py",
@@ -134,7 +135,7 @@ def php_packager_digest():
         "common.py": folder.parent / "native_packages/common.py",
         "relocate.py": folder.parent / "native_packages/relocate.py",
         "entitlements": folder.parent / "entitlements-php.plist",
-        **digest_files(),
+        **(digest_files() if windows else {}),
     }
     if SPC_REGISTRY.is_file():
         root = SPC_REGISTRY.parent
@@ -391,7 +392,7 @@ def php_plan(config, targets, cache):
                 "os": target["os"],
                 "arch": target["arch"],
                 "runner": target["runner"],
-                "packager": php_packager_digest(),
+                "packager": php_packager_digest(windows=target["os"] == "windows"),
             }
             if target.get("engine") == "sdk":
                 package.update(
@@ -1725,7 +1726,7 @@ def write_windows_zip(root, base, archive):
 
 
 def build_windows(package, output, cache, workspace=".cache/php-build"):
-    if package["packager"] != php_packager_digest():
+    if package["packager"] != php_packager_digest(windows=True):
         raise ValueError("PHP packager changed after planning")
     if package["service"] == "frankenphp":
         return build_windows_frankenphp(package, workspace, output, cache)

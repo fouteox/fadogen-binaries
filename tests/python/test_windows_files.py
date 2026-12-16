@@ -289,14 +289,16 @@ class DigestTests(unittest.TestCase):
             other.flush()
             for module, digest in [
                 (windows_source, windows_source.packager_digest),
-                (php, php.php_packager_digest),
+                (php, lambda: php.php_packager_digest(windows=True)),
             ]:
                 with self.subTest(module=module.__name__):
-                    before = digest()
+                    before, unix = digest(), php.php_packager_digest()
                     with mock.patch.object(
                         module, "digest_files", return_value={"windows_files.py": Path(other.name)}
                     ):
                         self.assertNotEqual(digest(), before)
+                        # PHP and FrankenPHP for macOS and Linux are not rebuilt.
+                        self.assertEqual(php.php_packager_digest(), unix)
         planner = (SCRIPTS / "package-services.py").read_text()
         self.assertIn('"scripts/native_packages/windows_files.py"', planner)
 

@@ -543,7 +543,7 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 ),
                 "go": cached("go", zipped({"go/bin/go.exe": b"go"})),
             }
-            package = frankenphp_package() | {"packager": php_packager_digest()}
+            package = frankenphp_package() | {"packager": php_packager_digest(windows=True)}
             for component in package["components"]:
                 if component["name"] in checksums:
                     component["sha256"] = checksums[component["name"]]
