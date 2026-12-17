@@ -82,6 +82,9 @@ jobs:
           FORCE: ${{ inputs.force_rebuild }}
           FILTER_OS: ${{ inputs.filter_os }}
           EVENT: ${{ github.event_name }}
+          # A real signer enters the fingerprint of every Windows package, so
+          # choosing one rebuilds and signs each once. Pull requests never sign.
+          WINDOWS_SIGNING: ${{ steps.mode.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
         run: |
           args=(--output package-plan.json --metadata metadata)
           if [[ -n "$FILTER_OS" && "$FILTER_OS" != all ]]; then
@@ -176,6 +179,26 @@ jobs:
         with:
           path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/scripts/native_packages/windows_source.py') }}
+      # Between the build and the verification, whose digest is the published
+      # one: a signature changes the bytes. Only a new archive reaches this step;
+      # an unchanged one is never rebuilt, so never signed again. Images signed
+      # by their publisher stay as they are, and a content already signed comes
+      # from the cache under signatures/ in the bucket. The dry run, the default,
+      # changes nothing and lists what would be signed.
+      # A real provider also needs this job to run in the protected environment
+      # that holds its secrets, added when the provider is implemented:
+      #   environment: ${{ needs.plan.outputs.publish == 'true' && matrix.os == 'windows' && 'windows-signing' || '' }}
+      - name: Sign the Windows images
+        if: matrix.os == 'windows'
+        env:
+          PACKAGE_ID: ${{ matrix.id }}
+          WINDOWS_SIGNING: ${{ needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
+          AWS_ACCESS_KEY_ID: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          AWS_DEFAULT_REGION: us-east-1
+          R2_BUCKET_NAME: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_BUCKET_NAME || '' }}
+          R2_ENDPOINT: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ENDPOINT || '' }}
+        run: uv run --locked --no-dev python .github/scripts/package-services.py sign --plan package-plan.json --id "$PACKAGE_ID" --output dist
       - name: Make Linuxbrew unavailable on the disposable runner
         if: matrix.os == 'linux'
         run: |

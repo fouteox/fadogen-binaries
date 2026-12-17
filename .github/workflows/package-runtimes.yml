@@ -90,6 +90,9 @@ jobs:
           FORCE: ${{ inputs.force }}
           PUBLISH: ${{ steps.mode.outputs.publish }}
           PHP_CATALOGUE: ${{ inputs.php }}
+          # A real signer enters the fingerprint of every Windows package, so
+          # choosing one rebuilds and signs each once. Pull requests never sign.
+          WINDOWS_SIGNING: ${{ steps.mode.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: us-east-1
@@ -196,6 +199,19 @@ jobs:
             args+=(--signing-identity "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
           fi
           uv run --locked --no-dev python .github/scripts/package-runtimes.py build "${args[@]}"
+      # Between the build and the verification, whose digest is the published
+      # one: see build-services.yml. Only a package whose inputs changed gets here.
+      - name: Sign the Windows images
+        if: steps.prepare.outputs.should-build == 'true' && matrix.os == 'windows'
+        env:
+          PACKAGE_ID: ${{ matrix.id }}
+          WINDOWS_SIGNING: ${{ needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
+          AWS_ACCESS_KEY_ID: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          AWS_DEFAULT_REGION: us-east-1
+          R2_BUCKET_NAME: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_BUCKET_NAME || '' }}
+          R2_ENDPOINT: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ENDPOINT || '' }}
+        run: uv run --locked --no-dev python .github/scripts/package-runtimes.py sign --id "$PACKAGE_ID"
       - name: Hide Linuxbrew on the disposable runner
         if: steps.prepare.outputs.should-build == 'true' && matrix.os == 'linux'
         run: |

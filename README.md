@@ -180,6 +180,12 @@ Windows execution tests.** A missing release, source-only ZIP or incorrect layou
 fails instead of being published as a working runtime. The Redis community source
 is not equivalent to an official cross-platform Redis release.
 
+Before a new Windows archive is verified and published, its unsigned images go
+through the signing step, a dry run until a certificate provider is chosen. Each
+distinct content is signed once and cached. See
+[signing Windows images](docs/native-packaging.md#signing-windows-images) and
+[republishing Windows archives](docs/native-packaging.md#republishing-windows-archives).
+
 ## Python environment
 
 All Python workflow steps use the shared

@@ -23,6 +23,7 @@ from native_packages.copyleft import MIRROR, SOURCE_KEY, file_name, source_key
 from native_packages.download import Downloader
 from native_packages.planning import archive_name, fingerprint, identity, validate_receipt
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
+from native_packages.signing import plan_fields as signing_fields
 from native_packages.vendor import published
 from native_packages.windows_files import check_zip, digest_files, prune_tree
 
@@ -556,6 +557,7 @@ def windows_sdk_package(windows, major, target, sdk_release, pecl, incompatible,
 
 
 def planned(package):
+    package.update(signing_fields(package["os"]))
     package["deps"] = fingerprint(package)
     package["id"] = identity(package)
     package["filename"] = archive_name(package, package["deps"])

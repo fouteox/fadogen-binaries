@@ -19,6 +19,8 @@ from native_packages.planning import (
     make_matrix,
     validate_receipt,
 )
+from native_packages.signing import available_store, run_signing
+from native_packages.signing import plan_fields as signing_fields
 from native_packages.smoke import verify
 from native_packages.storage import Store, preview_catalogue
 from native_packages.vendor import VendorSources, build_windows, verify_windows
@@ -159,6 +161,7 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                         }
                     )
                 )
+                package.update(signing_fields(target["os"]))
                 package["deps"] = fingerprint(package)
                 package["id"] = identity(package)
                 suffix = "tar.gz" if target["engine"] == "homebrew" else "zip"
@@ -263,6 +266,18 @@ def verify_command(args):
     print(json.dumps(report, indent=2))
 
 
+def sign_command(args):
+    """Sign the images of a new Windows archive before its checksum is verified and published."""
+    selected_package(args)
+    output = Path(args.output)
+    run_signing(
+        output / (args.id + ".json"),
+        output,
+        available_store(),
+        evidence=output / (args.id + "-evidence") / "signing.json",
+    )
+
+
 def update_metadata(args):
     """Write a local preview; publication always reads a fresh remote catalogue."""
     before = load_metadata(args.metadata)
@@ -338,6 +353,12 @@ def parser():
     packaging.add_argument("--signing-identity", default="-")
     packaging.add_argument("--keychain")
     packaging.set_defaults(handler=package_command)
+    signing = commands.add_parser("sign")
+    signing.add_argument("--plan", required=True)
+    signing.add_argument("--id", required=True)
+    signing.add_argument("--output", default="dist")
+    signing.set_defaults(handler=sign_command)
+
     verification = commands.add_parser("verify")
     verification.add_argument("--plan", required=True)
     verification.add_argument("--id", required=True)
