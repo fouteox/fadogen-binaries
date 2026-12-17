@@ -42,7 +42,9 @@ asks of the server; each rule says why. In short:
   program of the thread-safe ZIP but `frankenphp.exe`, and the two pthreads
   flavours it does not import. No extension the `modules` field lists is left out:
   that is a product decision.
-- MySQL keeps every file: Oracle signs them all.
+- MySQL keeps every file, which Oracle signs, but the debug builds of its plugins
+  in `lib/plugin/debug`: only `mysqld-debug.exe` loads them, and Oracle's ZIP does
+  not ship that server.
 
 Every archive is checked after it is written: it must hold no file a rule leaves
 out, every file `REQUIRED` names, and no image importing a DLL that neither the

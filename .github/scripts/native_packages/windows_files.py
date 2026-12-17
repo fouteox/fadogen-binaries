@@ -122,6 +122,13 @@ RULES = {
         drop("doc/**", "Documentation sources, which the Homebrew packages leave out."),
         drop("include/**", "C headers, which the Homebrew packages leave out."),
     ],
+    "mysql": [
+        drop(
+            "lib/plugin/debug/**",
+            "Debug builds of the plugins, which only mysqld-debug.exe loads; Oracle's ZIP does not "
+            "ship that server, so every one of them imports a program the archive lacks.",
+        ),
+    ],
     "redis": [
         drop("redis-benchmark.exe", "A load generator Fadogen never runs."),
         drop("redis-check-aof.exe", "An offline repair tool Fadogen never runs."),
