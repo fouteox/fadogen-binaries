@@ -25,6 +25,7 @@ from .download import Downloader
 from .homebrew import Unavailable
 from .planning import archive_name
 from .smoke import free_port, require
+from .windows_files import REQUIRED, check_zip, digest_files, prune_tree
 
 REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
 
@@ -121,7 +122,8 @@ def build_tools():
 
 
 def packager_digest():
-    return digest({"windows_source.py": file_digest(Path(__file__))})
+    files = {"windows_source.py": Path(__file__), **digest_files()}
+    return digest({name: file_digest(path) for name, path in files.items()})
 
 
 def source_release(service, version, formula, digest_of):
@@ -641,6 +643,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
         root = work / "archive" / f"{package['service']}-{package['version']}"
         root.parent.mkdir()
         prefix.rename(root)
+        prune_tree(package["service"], root)
         staged = output / f"{package['id']}.zip"
         write_zip(root, root.parent, staged)
     except Exception:
@@ -882,18 +885,6 @@ def smoke_mariadb(package, root, scratch, evidence):
 
 SMOKES = {"mariadb": smoke_mariadb, "postgresql": smoke_postgresql}
 
-# The programs the application runs from each archive.
-REQUIRED = {
-    "mariadb": [
-        f"bin/{name}.exe"
-        for name in ["mariadbd", "mariadb", "mysql_install_db", "mariadb-dump", "mariadb-admin"]
-    ],
-    "postgresql": [
-        f"bin/{name}.exe"
-        for name in ["postgres", "initdb", "pg_ctl", "psql", "pg_dump", "pg_restore", "pg_isready"]
-    ],
-}
-
 
 def verify_windows_source(package, archive, evidence):
     """Check every image is native to the target, then run the server from the final archive."""
@@ -912,6 +903,7 @@ def verify_windows_source(package, archive, evidence):
             name for name in REQUIRED[package["service"]] if str(prefix / name) not in source.namelist()
         ]
         require(not missing, f"The archive lacks {', '.join(missing)}")
+    checks = check_zip(package["service"], archive, prefix)
     # A path with spaces, outside the build tree, like an installation's.
     scratch = Path(tempfile.mkdtemp(prefix="Fadogen smoke ", dir=os.environ.get("RUNNER_TEMP")))
     try:
@@ -926,6 +918,6 @@ def verify_windows_source(package, archive, evidence):
     return {
         "archive_sha256": file_digest(archive),
         "pass": True,
-        "tests": ["zip-integrity", f"PE-{package['arch']}-images", "PE-imports-shipped", *tests],
+        "tests": ["zip-integrity", *checks, f"PE-{package['arch']}-images", "PE-imports-shipped", *tests],
         "level": "functional",
     }

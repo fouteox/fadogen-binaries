@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.smoke import check_linux_bindings
 from native_packages.vendor import verify_windows
+from native_packages.windows_files import REQUIRED
 from runtime_packages.smoke import evidence_directory
 
 
@@ -87,8 +88,8 @@ class VerificationTests(unittest.TestCase):
             header[64:68] = b"PE\0\0"
             struct.pack_into("<H", header, 68, 0x8664)
             with zipfile.ZipFile(archive, "w") as output:
-                for name in ["mariadbd.exe", "mariadb.exe", "mysql_install_db.exe"]:
-                    output.writestr("mariadb-12.3.3/bin/" + name, header)
+                for name in REQUIRED["mariadb"]:
+                    output.writestr("mariadb-12.3.3/" + name, header)
             self.assertTrue(verify_windows({"service": "mariadb", "version": "12.3.3"}, archive)["pass"])
 
     def test_windows_pe_must_target_x64(self):
@@ -106,7 +107,13 @@ class VerificationTests(unittest.TestCase):
                 if machine == 0x8664:
                     self.assertEqual(
                         verify_windows({"service": "redis", "version": "8.10.1"}, archive)["tests"],
-                        ["zip-integrity", "excluded-entries-absent", "required-PE-x64-executables"],
+                        [
+                            "zip-integrity",
+                            "required-PE-x64-executables",
+                            "left-out-files-absent",
+                            "required-files-present",
+                            "PE-imports-resolved",
+                        ],
                     )
                 else:
                     with self.assertRaisesRegex(ValueError, "x64"):

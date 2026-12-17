@@ -543,7 +543,7 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 ),
                 "go": cached("go", zipped({"go/bin/go.exe": b"go"})),
             }
-            package = frankenphp_package() | {"packager": php_packager_digest()}
+            package = frankenphp_package() | {"packager": php_packager_digest(windows=True)}
             for component in package["components"]:
                 if component["name"] in checksums:
                     component["sha256"] = checksums[component["name"]]
@@ -582,9 +582,13 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 patch("runtime_packages.php.strip_cli_objects"),
                 patch("runtime_packages.php.subprocess.run", go_build),
                 patch("runtime_packages.php.go_module_licenses", licenses),
+                # The fixture's images are not PE files: their imports are not read.
+                patch("runtime_packages.php.check_zip") as checked,
                 patch.dict(os.environ, {"GITHUB_SHA": "f" * 40}),
             ):
                 result = build_windows(package, work / "output", cache, work / "workspace")
+            checked.assert_called_once()
+            self.assertEqual(checked.call_args.args[0::2], ("frankenphp", ""))
             self.assertEqual(len(built), 1)
             with zipfile.ZipFile(work / "output" / result["filename"]) as archive:
                 names = sorted(archive.namelist())
