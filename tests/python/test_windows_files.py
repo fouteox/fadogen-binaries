@@ -189,6 +189,16 @@ class PublishedLayoutTests(unittest.TestCase):
                     self.assertIn(left_out, LAYOUTS[layout])
                     self.assertNotIn(left_out, files)
 
+    def test_mysql_leaves_out_the_debug_plugins_only_mysqld_debug_loads(self):
+        for layout in ["mysql-8.4.13.1-windows-x86_64", "mysql-9.7.4.1-windows-x86_64"]:
+            with self.subTest(layout=layout):
+                published, files = LAYOUTS[layout], self.pruned(layout)
+                debug = [path for path in published if path.startswith("lib/plugin/debug/")]
+                self.assertTrue(debug)
+                self.assertIn("mysqld-debug.exe", published[debug[0]])
+                self.assertNotIn("bin/mysqld-debug.exe", published)
+                self.assertEqual(set(published) - set(files), set(debug))
+
     def test_redis_keeps_its_server_and_client(self):
         self.assertEqual(
             self.executables("redis-8.12.0-windows-x86_64"), ["redis-cli.exe", "redis-server.exe"]
@@ -425,10 +435,12 @@ class VendorRepackagingTests(unittest.TestCase):
                 self.assertEqual(files, kept_members)
                 self.assertTrue(verify_windows(package, archive)["pass"])
 
-    def test_mysql_keeps_every_vendor_file(self):
+    def test_mysql_keeps_every_vendor_file_but_its_debug_plugins(self):
         members = sorted([*REQUIRED["mysql"], "docs/INFO_SRC", "include/mysql.h", "bin/mysqlpump.exe"])
-        _, _, files = self.repackage("mysql", "8.4.9", members)
+        debug = ["lib/plugin/debug/adt_null.dll"]
+        package, archive, files = self.repackage("mysql", "8.4.9", [*members, *debug])
         self.assertEqual(files, members)
+        self.assertTrue(verify_windows(package, archive)["pass"])
 
     def test_verification_refuses_a_file_the_rules_leave_out(self):
         archive = self.directory / "postgresql.zip"
