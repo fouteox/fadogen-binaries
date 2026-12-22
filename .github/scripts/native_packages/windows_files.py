@@ -146,6 +146,12 @@ RULES = {
             "Firebird's PDO driver, which loads only beside a Firebird client the user installs; "
             "neither the modules field nor the app's php.ini lists it.",
         ),
+        drop(
+            "ext/php_oci8*.dll",
+            "Oracle's driver, which PHP's Windows ZIPs carry since 8.3.38; it loads only beside an "
+            "Oracle client the user installs, and neither the modules field nor the app's php.ini lists it.",
+        ),
+        drop("ext/php_pdo_oci.dll", "Oracle's PDO driver: see php_oci8."),
         drop("ext/php_snmp.dll", "SNMP, which neither the modules field nor the app's php.ini lists."),
         drop(
             "ext/php_com_dotnet.dll",
@@ -176,6 +182,12 @@ RULES = {
             "Firebird's PDO driver, which loads only beside a Firebird client the user installs; "
             "neither the modules field nor the app's php.ini lists it.",
         ),
+        drop(
+            "ext/php_oci8*.dll",
+            "Oracle's driver, which PHP's Windows ZIPs carry since 8.3.38; it loads only beside an "
+            "Oracle client the user installs, and neither the modules field nor the app's php.ini lists it.",
+        ),
+        drop("ext/php_pdo_oci.dll", "Oracle's PDO driver: see php_oci8."),
         drop("ext/php_snmp.dll", "SNMP, which neither the modules field nor the app's php.ini lists."),
         drop(
             "ext/php_com_dotnet.dll",

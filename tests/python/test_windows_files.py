@@ -27,9 +27,10 @@ from native_packages.windows_files import (
     unresolved_imports,
 )
 
-# The published Windows archives of 2026-12-16, as file names with the DLLs
-# each image imports, without the core system DLLs every image imports. Other
-# files are listed only at the root or where a rule names them.
+# The Windows archives published on 2026-12-16, and the official PHP 8.3.38
+# laid out as its package, as file names with the DLLs each image imports,
+# without the core system DLLs every image imports. Other files are listed only
+# at the root or where a rule names them.
 LAYOUTS = json.loads((Path(__file__).parent / "fixtures/windows-layouts.json").read_text())
 
 
@@ -174,6 +175,16 @@ class PublishedLayoutTests(unittest.TestCase):
                     "ext/php_com_dotnet.dll",
                 },
             )
+
+    def test_php_leaves_out_the_oracle_drivers_whose_client_no_archive_ships(self):
+        layout = "php-8.3.38-windows-x86_64"
+        for driver in ["ext/php_oci8_19.dll", "ext/php_pdo_oci.dll"]:
+            with self.subTest(driver=driver):
+                self.assertIn("OCI.dll", LAYOUTS[layout][driver])
+                self.assertNotIn(driver, self.pruned(layout))
+                # The thread-safe ZIP FrankenPHP starts from carries the same two.
+                self.assertFalse(kept("frankenphp", driver))
+        self.assertIn("ext/php_pdo_odbc.dll", self.pruned(layout))
 
     def test_frankenphp_keeps_the_pthreads_flavour_it_imports(self):
         for layout in ["frankenphp-8.5.13-windows-x86_64", "frankenphp-8.3.37-windows-arm64"]:
