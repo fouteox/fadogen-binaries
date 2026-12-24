@@ -15,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 from native_packages.common import read_json, write_json
 from native_packages.homebrew import Unavailable
 from native_packages.planning import archive_name, merge_results
-from native_packages.vendor import VendorSources, vendor_source
+from native_packages.vendor import vendor_source
 from native_packages.windows_source import (
     PORT_LICENSES,
     VCPKG_PORTS,
@@ -80,9 +80,16 @@ class SourcePlanTests(unittest.TestCase):
             self.hashed.append(url)
             return "f" * 64
 
-        resolver = VendorSources(probe=lambda url: True, releases=lambda service: [])
         with redirect_stdout(io.StringIO()):
-            cli.plan(arguments, sources=resolver, digest_of=digest_of)
+            cli.plan(
+                arguments,
+                pins={
+                    "postgresql": {
+                        major: {"version": f"{major}.1", "sha256": "d" * 64} for major in ["18", "19"]
+                    }
+                },
+                digest_of=digest_of,
+            )
         return {package["major"]: package for package in read_json(self.directory / "plan.json")["packages"]}
 
     def test_postgresql_19_compiles_on_the_arm64_runner_and_is_not_emulated(self):
@@ -110,9 +117,6 @@ class SourcePlanTests(unittest.TestCase):
         x64 = self.plan("x86_64")
         self.assertEqual({package["engine"] for package in x64.values()}, {"vendor"})
         self.assertEqual(x64["19"]["runner"], "ubuntu-24.04")
-
-    def test_a_pull_request_plan_keeps_the_compiled_package_and_skips_vendor_ones(self):
-        self.assertEqual(list(self.plan("arm64", "--native-only")), ["19"])
 
     def test_a_source_change_rebuilds(self):
         before = self.plan("arm64")["19"]["deps"]
@@ -151,12 +155,10 @@ class MariaDBPlanTests(unittest.TestCase):
                 "windows",
                 "--arch",
                 "arm64",
-                "--native-only",
             ]
         )
-        resolver = VendorSources(probe=lambda url: True, releases=lambda service: [])
         with redirect_stdout(io.StringIO()):
-            cli.plan(arguments, sources=resolver, digest_of=self.fail)
+            cli.plan(arguments, pins={}, digest_of=self.fail)
         packages = read_json(directory / "plan.json")["packages"]
         self.assertEqual(sorted(package["major"] for package in packages), ["10", "11", "12"])
         for package in packages:

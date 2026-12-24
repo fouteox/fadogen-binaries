@@ -1,0 +1,73 @@
+name: Windows vendor archives
+
+# The plan only repackages the vendor archives whose version and SHA-256
+# .github/config/windows-vendors.json pins. This workflow proposes the next
+# ones, which a maintainer reviews: no new vendor release is served without it.
+
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-vendors
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'fouteox/fadogen-binaries' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      pins: ${{ steps.update.outputs.pins }}
+      notes: ${{ steps.update.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv
+      - name: Hash the vendor archives Homebrew's versions name
+        id: update
+        run: |
+          uv run --locked --no-dev python .github/scripts/package-services.py update-vendors | tee "$RUNNER_TEMP/notes.md"
+          if ! git diff --quiet -- .github/config/windows-vendors.json; then
+            {
+              echo "pins=$(base64 -w0 .github/config/windows-vendors.json)"
+              echo "notes=$(base64 -w0 "$RUNNER_TEMP/notes.md")"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  propose:
+    needs: check
+    if: needs.check.outputs.pins != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      # This job holds the write token: it neither downloads an archive nor
+      # runs the updater.
+      - name: Take the pins the check wrote for this revision
+        env:
+          PINS: ${{ needs.check.outputs.pins }}
+          NOTES: ${{ needs.check.outputs.notes }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s' "$PINS" | base64 -d > .github/config/windows-vendors.json
+          printf '%s' "$NOTES" | base64 -d > "$RUNNER_TEMP/notes.md"
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          base: main
+          branch: automation/windows-vendors
+          title: 'chore(deps): bump the Windows vendor archives'
+          commit-message: 'chore(deps): bump the Windows vendor archives'
+          body-path: ${{ runner.temp }}/notes.md
+          add-paths: .github/config/windows-vendors.json

@@ -9,7 +9,7 @@ from datetime import date
 from .homebrew import homebrew_date
 
 LABEL = "end-of-life"
-RECORD = ["latest", "sha256", "filename", "deps", "emulated"]
+RECORD = ["latest", "sha256", "filename", "deps", "emulated", "sources"]
 DATES = ["deprecationDate", "disableDate"]
 
 
@@ -70,8 +70,9 @@ def retired(error, metadata, today):
 def apply_lifecycle(metadata, lifecycle):
     """Rewrite every published entry of a planned major with its lifecycle dates.
 
-    A planned entry keeps only the archive record and the dates, so the
-    catalogue schema follows the plan. Entries of majors outside the plan,
+    A planned entry keeps only the archive record, whose sources stay with the
+    archive they belong to, and the dates, so the catalogue schema follows the
+    plan. Entries of majors outside the plan,
     such as a run filtered by service, keep what they were published with.
     """
     rows = {(row["service"], row["major"]): row for row in lifecycle}

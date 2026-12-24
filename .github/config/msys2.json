@@ -1,0 +1,188 @@
+{
+  "packages": [
+    {
+      "file": "bash-5.3.20-3-x86_64.pkg.tar.zst",
+      "name": "bash",
+      "sha256": "e7045fbbf82deb2551acd8386e1163236107c35952f0659bdbe4f5222269cd83",
+      "version": "5.3.20-3"
+    },
+    {
+      "file": "binutils-2.47-2-x86_64.pkg.tar.zst",
+      "name": "binutils",
+      "sha256": "6ea23191fc2a68954ebfeeb6488d8737cce6a6ffe7e820246e717478d30e56f7",
+      "version": "2.47-2"
+    },
+    {
+      "file": "coreutils-9.0-1-x86_64.pkg.tar.zst",
+      "name": "coreutils",
+      "sha256": "5f7a90dcd42b9c01f254c87312e731344d84c46be495ac0432d674dab3ba2442",
+      "version": "9.0-1"
+    },
+    {
+      "file": "filesystem-2026.10.29-1-x86_64.pkg.tar.zst",
+      "name": "filesystem",
+      "sha256": "af59cf41e3cae88d458e3caba42f55485d71e2eff5418b359a0adc65d6f91e55",
+      "version": "2026.10.29-1"
+    },
+    {
+      "file": "findutils-4.11.0-3-x86_64.pkg.tar.zst",
+      "name": "findutils",
+      "sha256": "1ffa5479694ed9fc8740f1545738af73a5a1da84a40c8b788e2ec274d16d2b6c",
+      "version": "4.11.0-3"
+    },
+    {
+      "file": "gawk-5.4.2-1-x86_64.pkg.tar.zst",
+      "name": "gawk",
+      "sha256": "50d9bac1ff74bdbe2449006f38b6e06a211007287104cf18133394510b0341ee",
+      "version": "5.4.2-1"
+    },
+    {
+      "file": "gcc-16.2.0-1-x86_64.pkg.tar.zst",
+      "name": "gcc",
+      "sha256": "5a6a7a9bbfdb6ee9505cb3ca185f3d8eea328c05c0f49c354be70b416374c05c",
+      "version": "16.2.0-1"
+    },
+    {
+      "file": "gcc-libs-16.2.0-1-x86_64.pkg.tar.zst",
+      "name": "gcc-libs",
+      "sha256": "50e1bbbb1b4186ba1ed8c08cdbb5c0a8c2343e4b5747bace24273e26fb148471",
+      "version": "16.2.0-1"
+    },
+    {
+      "file": "gmp-6.3.0-2-x86_64.pkg.tar.zst",
+      "name": "gmp",
+      "sha256": "f84536138e618d47a1df2da83916cfebbd449f159ffad52f994a71060a41cf34",
+      "version": "6.3.0-2"
+    },
+    {
+      "file": "grep-1~3.12-1-x86_64.pkg.tar.zst",
+      "name": "grep",
+      "sha256": "f7e7967b01b283a394834b10e8bb52b04b0839bc38ae7b4e908a1617cbe25bc7",
+      "version": "1~3.12-1"
+    },
+    {
+      "file": "isl-0.28-1-x86_64.pkg.tar.zst",
+      "name": "isl",
+      "sha256": "20c8d3a623fe948c9175b236236ae31b09e77e66dc514f8467d35e81a8514f95",
+      "version": "0.28-1"
+    },
+    {
+      "file": "libiconv-1.19.1-1-x86_64.pkg.tar.zst",
+      "name": "libiconv",
+      "sha256": "74efd2897aab2c68e465c6554e615d40c3c83d2e0a51a87309851030ca794cb9",
+      "version": "1.19.1-1"
+    },
+    {
+      "file": "libintl-0.22.5-1-x86_64.pkg.tar.zst",
+      "name": "libintl",
+      "sha256": "336d66b9d95cf9c1804958f8e260762a3e83bf158ed5981f783bc772a31073cf",
+      "version": "0.22.5-1"
+    },
+    {
+      "file": "libpcre2_8-10.50-1-x86_64.pkg.tar.zst",
+      "name": "libpcre2_8",
+      "sha256": "10333060022fc7108797756c741ef81c101ac736bf9c55a17452733b8ccbb137",
+      "version": "10.50-1"
+    },
+    {
+      "file": "libreadline-8.3.006-2-x86_64.pkg.tar.zst",
+      "name": "libreadline",
+      "sha256": "e6c44cca4dcfd3821a4bcfca36bfef244af184e6963076bfcb15727001bfe8d2",
+      "version": "8.3.006-2"
+    },
+    {
+      "file": "libzstd-1.6.0-1-x86_64.pkg.tar.zst",
+      "name": "libzstd",
+      "sha256": "a07c65034dccb9a3d6ce86910b540ce90e68c1f4d66a07258ea72b9409b520c6",
+      "version": "1.6.0-1"
+    },
+    {
+      "file": "make-4.4.1-3-x86_64.pkg.tar.zst",
+      "name": "make",
+      "sha256": "af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d",
+      "version": "4.4.1-3"
+    },
+    {
+      "file": "mpc-1.4.1-1-x86_64.pkg.tar.zst",
+      "name": "mpc",
+      "sha256": "0f5073ec2e8be265854ee3c7cb1079b5e8e02264d53e659d8414988c6c182f16",
+      "version": "1.4.1-1"
+    },
+    {
+      "file": "mpfr-4.2.2-2-x86_64.pkg.tar.zst",
+      "name": "mpfr",
+      "sha256": "438f338e686cb2e20b805ffd74385f0d23ff9dc72026f4fd425fc15c8128491d",
+      "version": "4.2.2-2"
+    },
+    {
+      "file": "msys2-runtime-3.6.12-1-x86_64.pkg.tar.zst",
+      "name": "msys2-runtime",
+      "sha256": "c0dbaa624e29be6d08cf5c65609dca6c749431109e4572bf446a3ca9b4c4fd7c",
+      "version": "3.6.12-1"
+    },
+    {
+      "file": "msys2-runtime-devel-3.6.12-1-x86_64.pkg.tar.zst",
+      "name": "msys2-runtime-devel",
+      "sha256": "fc4722edfc14b26969ba4ff76afb2fabdf1891cdee4a4dc97c5767e32f285711",
+      "version": "3.6.12-1"
+    },
+    {
+      "file": "msys2-w32api-headers-14.0.0.r777.g38da246f8-1-x86_64.pkg.tar.zst",
+      "name": "msys2-w32api-headers",
+      "sha256": "f09ce04976eb422e55c733e239f7c0359978f3116566dc545d73f49a1dd5f3e2",
+      "version": "14.0.0.r777.g38da246f8-1"
+    },
+    {
+      "file": "msys2-w32api-runtime-14.0.0.r777.g38da246f8-1-x86_64.pkg.tar.zst",
+      "name": "msys2-w32api-runtime",
+      "sha256": "e5905e89ddb29fdabe8ffa16b42d0ed70e4445ae2928e63982472bbe27ea6567",
+      "version": "14.0.0.r777.g38da246f8-1"
+    },
+    {
+      "file": "ncurses-6.6-2-x86_64.pkg.tar.zst",
+      "name": "ncurses",
+      "sha256": "828c92f09b17f00d3b49362fcfa4affa58e5e50e238f290ea36eb7a690da3acb",
+      "version": "6.6-2"
+    },
+    {
+      "file": "procps-ng-4.0.8-1-x86_64.pkg.tar.zst",
+      "name": "procps-ng",
+      "sha256": "7db356b0a7e1c61fa9e1422b85cd9155f18342900e2e767547cad20ab06770bb",
+      "version": "4.0.8-1"
+    },
+    {
+      "file": "sed-4.10-1-x86_64.pkg.tar.zst",
+      "name": "sed",
+      "sha256": "8f3403c0e52dd8deb91ef0700075e190cfcd020d25913f7bffc36b61ad53da33",
+      "version": "4.10-1"
+    },
+    {
+      "file": "tcl-8.6.12-3-x86_64.pkg.tar.zst",
+      "name": "tcl",
+      "sha256": "c3fe230ef68c4dc3121c8c0d99634ea48b2a3d449a79a01fe030bb81c69d0dc1",
+      "version": "8.6.12-3"
+    },
+    {
+      "file": "which-2.26-1-x86_64.pkg.tar.zst",
+      "name": "which",
+      "sha256": "019c7f47d07b986b21d2c58729808e95e91b2553164495ec57f84036d8799c3a",
+      "version": "2.26-1"
+    },
+    {
+      "file": "windows-default-manifest-20260815-3-x86_64.pkg.tar.zst",
+      "name": "windows-default-manifest",
+      "sha256": "34432d1ed4d09ebba9f68eb47fa01f0021bb2bc5ae3d21c68d779b9aa0e4542c",
+      "version": "20260815-3"
+    },
+    {
+      "file": "zlib-1.4-1-x86_64.pkg.tar.zst",
+      "name": "zlib",
+      "sha256": "bafd3abf8b773ec28b6571d465a53a4e7afed4824cc1eec52f3bfbd6fa556ab9",
+      "version": "1.4-1"
+    }
+  ],
+  "runtime_source": {
+    "file": "msys2-runtime-3.6.12-1.src.tar.zst",
+    "sha256": "345868a2f280ea124152cb5f202a604e47bed90bfc9518d98a2c30ef2c61a751"
+  }
+}

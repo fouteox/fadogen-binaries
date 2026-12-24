@@ -25,6 +25,7 @@ from native_packages.copyleft import (
     vendor_sources,
 )
 from native_packages.homebrew import FormulaAPI, Unavailable
+from native_packages.lifecycle import maintained
 from runtime_packages.catalogues import catalogue_name
 from runtime_packages.planning import declared_sources
 from runtime_packages.storage import reconcile
@@ -32,7 +33,7 @@ from test_planning import formula, package
 from test_runtime_catalogues import CORRESPONDING, spc_receipt
 from test_runtime_catalogues import package as runtime_package
 from test_runtime_catalogues import receipt as runtime_receipt
-from test_storage import MemoryStore, catalogue_key, entry
+from test_storage import MemoryStore, built, catalogue_key, entry
 
 spec = importlib.util.spec_from_file_location("package_services", SCRIPTS / "package-services.py")
 cli = importlib.util.module_from_spec(spec)
@@ -366,6 +367,9 @@ def source_object(name):
     return f"sources/{sha(name)}/{name}"
 
 
+MAINTAINED = maintained("redis", "8", {"name": "redis"})
+
+
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.config = {
@@ -384,8 +388,10 @@ class PublicationTests(unittest.TestCase):
             f"https://example.test/{name}": name for name in ["redis-8.10.1.tar.gz", "redis.rb"]
         }
 
-    def reconcile(self, packages, receipts):
-        return self.store.reconcile_metadata(self.config, {"packages": packages, "lifecycle": []}, receipts)
+    def reconcile(self, packages, receipts, *, lifecycle=MAINTAINED):
+        """A publication under the lifecycle a plan records for every major it covers."""
+        plan = {"packages": packages, "lifecycle": [lifecycle]}
+        return self.store.reconcile_metadata(self.config, plan, receipts)
 
     def built(self, **changes):
         row = with_sources(package(**changes), "redis-8.10.1.tar.gz", "redis.rb")
@@ -438,7 +444,7 @@ class PublicationTests(unittest.TestCase):
         del self.store.upstream["https://example.test/redis.rb"]
         report = self.reconcile([row], [result])
         self.assertEqual(list(report["unmirrored"]), [source_object("redis.rb")])
-        self.assertEqual(self.catalogue("darwin-arm64"), {"redis": {"8": entry(self.old)}})
+        self.assertEqual(self.catalogue("darwin-arm64")["redis"]["8"]["filename"], self.old)
         self.assertIn(self.old, self.store.objects)
         self.assertNotIn(row["filename"], self.store.objects)
         # The source mirrored for the rejected package is referenced by nothing yet.
@@ -452,13 +458,15 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn(source_object("redis.rb"), self.store.objects)
 
     def test_the_command_fails_after_publishing_what_it_could(self):
-        row, result = self.built()
+        row, _ = self.built()
         del self.store.upstream["https://example.test/redis.rb"]
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             config = directory / "services.json"
             write_json(config, self.config)
             write_json(directory / "plan.json", {"packages": [row], "lifecycle": []})
+            (directory / "receipts").mkdir()
+            result = built(row, directory / "receipts", "archive")
             write_json(directory / "receipts/redis.json", result)
             arguments = cli.parser().parse_args(
                 ["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"]
@@ -528,6 +536,19 @@ class PublicationTests(unittest.TestCase):
         self.reconcile([row], [])
         self.assertIn(kept, self.store.objects)
         self.assertEqual(self.catalogue("darwin-arm64")["redis"]["8"]["sources"], listed["sources"])
+
+    def test_a_retired_major_keeps_the_sources_of_its_frozen_archive(self):
+        kept = source_object("redis-8.0.1.tar.gz")
+        upstream = source("redis", "https://example.test/redis-8.0.1.tar.gz", sha("redis-8.0.1.tar.gz"))
+        listed = {**entry(self.old), "sources": [published(upstream)]}
+        self.store.objects.update(
+            {catalogue_key("darwin-arm64"): json.dumps({"redis": {"8": listed}}), kept: "bytes"}
+        )
+        self.reconcile([], [], lifecycle={**MAINTAINED, "retired": True, "disableDate": "2026-12-01"})
+        published_entry = self.catalogue("darwin-arm64")["redis"]["8"]
+        self.assertEqual(published_entry["sources"], listed["sources"])
+        self.assertEqual(published_entry["disableDate"], "2026-12-01")
+        self.assertIn(kept, self.store.objects)
 
     def test_an_unrecognized_key_under_sources_is_left_alone(self):
         foreign = {"sources/readme.txt": "notes", f"sources/{'a' * 64}/nested/file.tar.gz": "other"}

@@ -1,9 +1,6 @@
 """What each Windows archive keeps, decided once by windows_files.py for every builder."""
 
 import json
-import os
-import shlex
-import struct
 import sys
 import tempfile
 import unittest
@@ -14,6 +11,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from native_packages import windows_files
+from native_packages.common import file_digest
 from native_packages.vendor import build_windows, vendor_source, verify_windows
 from native_packages.windows_files import (
     MARIADB_CLIENT_PLUGINS,
@@ -22,10 +20,11 @@ from native_packages.windows_files import (
     imported_libraries,
     kept,
     prune_tree,
-    prune_zip,
     rule_for,
     unresolved_imports,
 )
+from test_windows_runtime import pinned_runtime
+from windows_images import pe_image
 
 # The Windows archives published on 2026-12-16, and the official PHP 8.3.38
 # laid out as its package, as file names with the DLLs each image imports,
@@ -34,33 +33,12 @@ from native_packages.windows_files import (
 LAYOUTS = json.loads((Path(__file__).parent / "fixtures/windows-layouts.json").read_text())
 
 
-def pe_image(imports=(), machine=0x8664):
-    """A PE32+ image whose import directory names `imports`."""
-    section_rva, section_raw = 0x1000, 0x200
-    descriptors = 20 * (len(imports) + 1)
-    names, offsets = b"", []
-    for name in imports:
-        offsets.append(section_rva + descriptors + len(names))
-        names += name.encode("ascii") + b"\0"
-    body = b"".join(struct.pack("<IIIII", 0, 0, 0, offset, 0) for offset in offsets)
-    body += b"\0" * 20 + names
-    optional = bytearray(240)
-    struct.pack_into("<H", optional, 0, 0x20B)
-    struct.pack_into("<I", optional, 108, 16)
-    struct.pack_into("<II", optional, 112 + 8, section_rva if imports else 0, len(body))
-    header = bytearray(64)
-    header[:2] = b"MZ"
-    struct.pack_into("<I", header, 0x3C, 64)
-    file_header = struct.pack("<4sHHIIIHH", b"PE\0\0", machine, 1, 0, 0, 0, len(optional), 0x22)
-    section = struct.pack(
-        "<8sIIIIIIHHI", b".idata", len(body), section_rva, len(body), section_raw, 0, 0, 0, 0, 0
-    )
-    image = bytes(header) + file_header + bytes(optional) + section
-    return image + b"\0" * (section_raw - len(image)) + body
-
-
 def service_of(layout):
     return layout.split("-")[0]
+
+
+# The release DLLs of the pinned Visual C++ runtime an archive may import.
+RUNTIME = {"msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 
 
 class RulesTests(unittest.TestCase):
@@ -102,7 +80,15 @@ class PublishedLayoutTests(unittest.TestCase):
                 files = self.pruned(layout)
                 self.assertLessEqual(set(REQUIRED[service]), set(files))
                 images = {path: pe_image(imports) for path, imports in files.items() if imports is not None}
-                self.assertEqual(unresolved_imports(service, images, {Path(path).name for path in files}), {})
+                # The runtime these archives lacked is added by windows_runtime.py.
+                shipped = {Path(path).name for path in files} | RUNTIME
+                self.assertEqual(unresolved_imports(service, images, shipped), {})
+
+    def test_the_runtime_an_archive_lacks_is_caught(self):
+        files = self.pruned("postgresql-18.7-windows-x86_64")
+        images = {path: pe_image(imports) for path, imports in files.items() if imports is not None}
+        missing = unresolved_imports("postgresql", images, {Path(path).name for path in files})
+        self.assertIn("VCRUNTIME140.dll", missing["bin/postgres.exe"])
 
     def test_leaving_out_a_library_an_image_loads_is_caught(self):
         files = self.pruned("mariadb-12.3.4-windows-arm64")
@@ -200,20 +186,17 @@ class PublishedLayoutTests(unittest.TestCase):
                     self.assertIn(left_out, LAYOUTS[layout])
                     self.assertNotIn(left_out, files)
 
-    def test_mysql_leaves_out_the_debug_plugins_only_mysqld_debug_loads(self):
+    def test_mysql_leaves_out_the_debug_libraries_only_mysqld_debug_loads(self):
         for layout in ["mysql-8.4.13.1-windows-x86_64", "mysql-9.7.4.1-windows-x86_64"]:
             with self.subTest(layout=layout):
                 published, files = LAYOUTS[layout], self.pruned(layout)
-                debug = [path for path in published if path.startswith("lib/plugin/debug/")]
-                self.assertTrue(debug)
-                self.assertIn("mysqld-debug.exe", published[debug[0]])
+                plugins = [path for path in published if path.startswith("lib/plugin/debug/")]
+                libraries = [path for path in published if path.endswith("-debug.dll")]
+                debug = [*plugins, *libraries]
+                self.assertIn("mysqld-debug.exe", published[plugins[0]])
+                self.assertTrue(all("VCRUNTIME140D.dll" in published[path] for path in libraries))
                 self.assertNotIn("bin/mysqld-debug.exe", published)
                 self.assertEqual(set(published) - set(files), set(debug))
-
-    def test_redis_keeps_its_server_and_client(self):
-        self.assertEqual(
-            self.executables("redis-8.12.0-windows-x86_64"), ["redis-cli.exe", "redis-server.exe"]
-        )
 
 
 class ImportTests(unittest.TestCase):
@@ -224,7 +207,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(imported_libraries(pe_image()), [])
 
     def test_an_optional_runtime_need_not_be_shipped(self):
-        images = {"ext/php_pdo_firebird.dll": pe_image(["php8.dll", "fbclient.dll", "VCRUNTIME140.dll"])}
+        images = {"ext/php_pdo_firebird.dll": pe_image(["php8.dll", "fbclient.dll"])}
         self.assertEqual(unresolved_imports("php", images, {"php8.dll"}), {})
         self.assertEqual(
             unresolved_imports("mariadb", images, {"php8.dll"}),
@@ -241,14 +224,14 @@ class PruneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path in [
-                "bin/redis-server.exe",
-                "redis-benchmark.exe",
-                "redis-server.exe",
+                "deep/deplister.exe",
+                "deplister.exe",
+                "php-cli.exe",
                 "doc/x/notes.txt",
             ]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(path)
-            self.assertEqual(prune_tree("redis", root), ["redis-benchmark.exe"])
+            self.assertEqual(prune_tree("php", root), ["deplister.exe"])
             self.assertTrue((root / "doc/x/notes.txt").is_file())
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -259,41 +242,20 @@ class PruneTests(unittest.TestCase):
             prune_tree("postgresql", root)
             self.assertEqual(sorted(path.name for path in root.iterdir()), ["bin"])
 
-    def test_a_zip_keeps_the_dates_and_modes_of_what_it_keeps(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            source, pruned = Path(temporary) / "source.zip", Path(temporary) / "pruned.zip"
-            with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as output:
-                for name in [
-                    "redis-8/",
-                    "redis-8/doc/",
-                    "redis-8/redis-server.exe",
-                    "redis-8/redis-benchmark.exe",
-                ]:
-                    info = zipfile.ZipInfo(name, (2026, 1, 2, 3, 4, 6))
-                    info.external_attr = 0o755 << 16
-                    output.writestr(info, b"" if name.endswith("/") else name.encode())
-            self.assertEqual(prune_zip("redis", source, pruned, "redis-8"), ["redis-benchmark.exe"])
-            with zipfile.ZipFile(pruned) as result:
-                self.assertEqual(result.namelist(), ["redis-8/", "redis-8/redis-server.exe"])
-                info = result.getinfo("redis-8/redis-server.exe")
-                self.assertEqual(info.date_time, (2026, 1, 2, 3, 4, 6))
-                self.assertEqual(info.external_attr >> 16, 0o755)
-                self.assertEqual(result.read(info), b"redis-8/redis-server.exe")
-
 
 class CheckTests(unittest.TestCase):
     def archive(self, directory, members):
-        archive = Path(directory) / "redis.zip"
+        archive = Path(directory) / "mysql.zip"
         with zipfile.ZipFile(archive, "w") as output:
             for name, content in members.items():
-                output.writestr(f"redis-8/{name}", content)
+                output.writestr(f"mysql-8/{name}", content)
         return archive
 
     def test_a_complete_archive_passes(self):
         with tempfile.TemporaryDirectory() as directory:
-            archive = self.archive(directory, {"redis-server.exe": pe_image(), "redis-cli.exe": pe_image()})
+            archive = self.archive(directory, {"bin/mysqld.exe": pe_image(), "bin/mysql.exe": pe_image()})
             self.assertEqual(
-                check_zip("redis", archive, "redis-8"),
+                check_zip("mysql", archive, "mysql-8"),
                 ["left-out-files-absent", "required-files-present", "PE-imports-resolved"],
             )
 
@@ -301,26 +263,28 @@ class CheckTests(unittest.TestCase):
         server, client = pe_image(), pe_image()
         for members, message in [
             (
-                {"redis-server.exe": server, "redis-cli.exe": client, "redis-benchmark.exe": server},
-                "benchmark",
+                {"bin/mysqld.exe": server, "bin/mysql.exe": client, "bin/abseil_dll-debug.dll": server},
+                "abseil_dll-debug.dll",
             ),
-            ({"redis-server.exe": server}, "lacks redis-cli.exe"),
-            ({"redis-server.exe": pe_image(["msys-2.0.dll"]), "redis-cli.exe": client}, "msys-2.0.dll"),
+            ({"bin/mysqld.exe": server}, "lacks bin/mysql.exe"),
+            ({"bin/mysqld.exe": pe_image(["abseil_dll.dll"]), "bin/mysql.exe": client}, "abseil_dll.dll"),
         ]:
             with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
                 with self.assertRaisesRegex(ValueError, message):
-                    check_zip("redis", self.archive(directory, members), "redis-8")
+                    check_zip("mysql", self.archive(directory, members), "mysql-8")
 
 
 class DigestTests(unittest.TestCase):
-    def test_changing_the_rules_repackages_every_windows_archive(self):
-        from native_packages import windows_source
+    def test_changing_the_rules_or_the_runtime_repackages_every_windows_archive(self):
+        from native_packages import vendor, windows_source
         from runtime_packages import php
 
+        self.assertEqual(sorted(windows_files.digest_files()), ["windows_files.py", "windows_runtime.py"])
         with tempfile.NamedTemporaryFile("w", suffix=".py") as other:
             other.write("RULES = {}\n")
             other.flush()
             for module, digest in [
+                (vendor, vendor.packager_digest),
                 (windows_source, windows_source.packager_digest),
                 (php, lambda: php.php_packager_digest(windows=True)),
             ]:
@@ -332,8 +296,6 @@ class DigestTests(unittest.TestCase):
                         self.assertNotEqual(digest(), before)
                         # PHP and FrankenPHP for macOS and Linux are not rebuilt.
                         self.assertEqual(php.php_packager_digest(), unix)
-        planner = (SCRIPTS / "package-services.py").read_text()
-        self.assertIn('"scripts/native_packages/windows_files.py"', planner)
 
 
 # The layout of EnterpriseDB's postgresql-<version>-1-windows-x64-binaries.zip.
@@ -373,52 +335,79 @@ KEPT = [
 
 
 class VendorRepackagingTests(unittest.TestCase):
-    """The real downloader script and vendor.py, against a served fixture."""
+    """vendor.py against an upstream archive its cache already holds."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
-        # A curl that serves the fixture, so the real downloader script runs offline.
-        tools = self.directory / "tools"
-        tools.mkdir()
-        self.upstream = self.directory / "upstream.zip"
-        curl = tools / "curl"
-        curl.write_text(
-            "#!/usr/bin/env bash\n"
-            "while [[ $# -gt 0 ]]; do\n"
-            '  if [[ "$1" == -o ]]; then cp ' + shlex.quote(str(self.upstream)) + ' "$2"; exit; fi\n'
-            "  shift\n"
-            "done\n"
-            "exit 1\n"
-        )
-        curl.chmod(0o755)
-        path = mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
-        path.start()
-        self.addCleanup(path.stop)
+        self.cache = self.directory / "cache"
+        pinned_runtime(self, self.cache)
 
-    def repackage(self, service, version, members):
+    def repackage(self, service, version, members, *, imports=(), dates=(2026, 1, 2, 3, 4, 6)):
         url, root = vendor_source(service, version)
-        with zipfile.ZipFile(self.upstream, "w") as upstream:
+        upstream = self.directory / "upstream.zip"
+        with zipfile.ZipFile(upstream, "w") as archive:
+            archive.writestr(zipfile.ZipInfo(f"{root}/", dates), b"")
             for member in members:
-                content = pe_image() if member.endswith((".exe", ".dll")) else member.encode()
-                upstream.writestr(f"{root}/{member}", content)
+                content = pe_image(imports) if member.endswith((".exe", ".dll")) else member.encode()
+                archive.writestr(zipfile.ZipInfo(f"{root}/{member}", dates), content)
+        checksum = file_digest(upstream)
+        upstream.rename(self.cache / f"{checksum}.tar.gz")
         package = {
             "id": f"{service}-{version.split('.')[0]}-windows-x86_64",
             "service": service,
             "version": version,
             "os": "windows",
             "arch": "x86_64",
-            "source": {"url": url, "root": root},
+            "source": {"url": url, "root": root, "sha256": checksum},
         }
-        receipt = build_windows(package, self.directory / "dist")
+        receipt = build_windows(package, self.directory / "dist", self.cache)
         archive = self.directory / "dist" / receipt["filename"]
         with zipfile.ZipFile(archive) as packaged:
-            prefix = f"{service}-{version}/"
-            files = sorted(
-                name.removeprefix(prefix) for name in packaged.namelist() if not name.endswith("/")
-            )
+            files = sorted(name.removeprefix(f"{service}-{version}/") for name in packaged.namelist())
         return package, archive, files
+
+    def test_programs_get_the_runtime_they_import(self):
+        package, archive, files = self.repackage(
+            "mysql", "8.4.9", REQUIRED["mysql"], imports=["VCRUNTIME140.dll", "MSVCP140.dll"]
+        )
+        self.assertEqual(
+            files,
+            sorted(
+                [
+                    *REQUIRED["mysql"],
+                    "bin/msvcp140.dll",
+                    "bin/vcruntime140.dll",
+                    "bin/vcruntime140_1.dll",
+                ]
+            ),
+        )
+        self.assertTrue(verify_windows(package, archive)["pass"])
+
+    def test_the_same_content_gives_the_same_archive(self):
+        archives = {
+            self.repackage("mysql", "8.4.9", REQUIRED["mysql"], dates=dates)[1].name
+            for dates in [(2026, 1, 2, 3, 4, 6), (2026, 12, 22, 18, 42, 54)]
+        }
+        self.assertEqual(len(archives), 1)
+
+    def test_a_member_outside_the_vendor_directory_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "elsewhere"):
+            with mock.patch(
+                "native_packages.vendor.vendor_source", return_value=("https://example.test/a.zip", "root")
+            ):
+                upstream = self.directory / "upstream.zip"
+                with zipfile.ZipFile(upstream, "w") as archive:
+                    archive.writestr("elsewhere/bin/mysqld.exe", pe_image())
+                checksum = file_digest(upstream)
+                upstream.rename(self.cache / f"{checksum}.tar.gz")
+                source = {"url": "https://example.test/a.zip", "root": "root", "sha256": checksum}
+                build_windows(
+                    {"id": "mysql-8", "service": "mysql", "version": "8.4.9", "source": source},
+                    self.directory / "dist",
+                    self.cache,
+                )
 
     def test_postgresql_leaves_out_pgadmin_stackbuilder_and_build_files(self):
         package, archive, files = self.repackage("postgresql", "18.7", POSTGRESQL)
@@ -430,21 +419,17 @@ class VendorRepackagingTests(unittest.TestCase):
         _, _, files = self.repackage("postgresql", "19.0", members)
         self.assertEqual(files, sorted(KEPT))
 
-    def test_mariadb_and_redis_keep_what_the_application_runs(self):
-        for service, version, extra, left_out in [
-            (
-                "mariadb",
-                "12.3.3",
-                ["share/english/errmsg.sys", "lib/plugin/dialog.dll", "bin/vcruntime140.dll"],
-                ["include/mysql/mysql.h", "bin/mysql.exe", "lib/plugin/ha_spider.dll", "share/Mongo3.jar"],
-            ),
-            ("redis", "8.10.3", ["redis.conf", "README.md"], ["redis-benchmark.exe", "redis-check-aof.exe"]),
-        ]:
-            with self.subTest(service=service):
-                kept_members = sorted([*REQUIRED[service], *extra])
-                package, archive, files = self.repackage(service, version, [*kept_members, *left_out])
-                self.assertEqual(files, kept_members)
-                self.assertTrue(verify_windows(package, archive)["pass"])
+    def test_mariadb_keeps_what_the_application_runs(self):
+        kept_members = sorted([*REQUIRED["mariadb"], "share/english/errmsg.sys", "lib/plugin/dialog.dll"])
+        left_out = [
+            "include/mysql/mysql.h",
+            "bin/mysql.exe",
+            "lib/plugin/ha_spider.dll",
+            "share/Mongo3.jar",
+        ]
+        package, archive, files = self.repackage("mariadb", "12.3.3", [*kept_members, *left_out])
+        self.assertEqual(files, kept_members)
+        self.assertTrue(verify_windows(package, archive)["pass"])
 
     def test_mysql_keeps_every_vendor_file_but_its_debug_plugins(self):
         members = sorted([*REQUIRED["mysql"], "docs/INFO_SRC", "include/mysql.h", "bin/mysqlpump.exe"])

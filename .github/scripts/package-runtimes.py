@@ -5,13 +5,12 @@ import argparse
 import json
 import os
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from native_packages.common import read_json, write_json
 from native_packages.homebrew import FormulaAPI
+from native_packages.planning import identity
 from native_packages.signing import available_store, run_signing
-from native_packages.storage import Store
+from native_packages.storage import Store, publish_archives, published, read_catalogues
 from runtime_packages.build import build
 from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
 from runtime_packages.php import (
@@ -41,26 +40,10 @@ def output(name, value):
             stream.write(f"{name}={value}\n")
 
 
-def metadata(packages, directory, *, remote):
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+def metadata(packages, directory):
     names = sorted({catalogue_name(package) for package in packages})
-    if remote:
-        store().fetch_catalogues(names, directory)
-    else:
-        for name in names:
-            request = Request(f"https://binaries.fadogen.app/{name}", headers={"User-Agent": "Fadogen/0.1.0"})
-            try:
-                with urlopen(request, timeout=60) as response:
-                    document = json.load(response)
-            except HTTPError as error:
-                if error.code != 404:
-                    raise
-                document = {}
-            if not isinstance(document, dict):
-                raise ValueError(f"Invalid public catalogue: {name}")
-            write_json(directory / name, document)
-    return {name: read_json(directory / name) for name in names}
+    read_catalogues(names, directory)
+    return {name: read_json(Path(directory) / name) for name in names}
 
 
 def main():
@@ -73,7 +56,6 @@ def main():
     resolve.add_argument("--cache", default=".cache/runtimes")
     resolve.add_argument("--tools", nargs="+")
     resolve.add_argument("--force", action="store_true")
-    resolve.add_argument("--remote", action="store_true")
     resolve.add_argument("--php", action="store_true", help="Plan the separately compiled PHP catalogue")
     stale = commands.add_parser(
         "report-stale", help="Open one issue per PHP dependency older than Homebrew's"
@@ -86,7 +68,6 @@ def main():
         "build",
         "sign",
         "verify",
-        "publish-archive",
         "stage-sources",
         "publish-metadata",
     ]:
@@ -121,7 +102,7 @@ def main():
                 "tools": args.tools or config["tools"],
             }
         packages = document["packages"]
-        catalogues = metadata(packages, args.metadata, remote=args.remote)
+        catalogues = metadata(packages, args.metadata)
         selected = selected_packages(packages, catalogues, force=args.force)
         # SPC resolves current dependency releases on the target platform. Native
         # jobs prepare sources first and skip compilation when their hashes match.
@@ -150,7 +131,7 @@ def main():
         return
     if args.command == "report-stale":
         compiled = [row for row in read_json(args.plan)["packages"] if row["engine"] == "spc"]
-        catalogues = metadata(compiled, args.metadata, remote=False)
+        catalogues = metadata(compiled, args.metadata)
         rows, unresolved = stale_dependencies(
             catalogues, read_json(".github/config/php.json")["homebrew"], FormulaAPI()
         )
@@ -164,7 +145,16 @@ def main():
     packages = document["packages"]
     if args.command == "publish-metadata":
         receipts = [read_json(path) for path in sorted(directory.glob("*.json"))]
-        report = reconcile(store(), packages, receipts, tools=document["tools"], staged=args.staged)
+        bucket = store()
+        checked = [
+            validate_php_receipt(row, receipt) if row["service"] in COMPILED else row
+            for row in packages
+            for receipt in receipts
+            if identity(row) == identity(receipt)
+        ]
+        receipts, failed = publish_archives(bucket, checked, receipts, directory)
+        report = reconcile(bucket, packages, receipts, tools=document["tools"], staged=args.staged)
+        report["failed"] = failed
         print(json.dumps(report))
         if report["unmirrored"]:
             # Everything else is published: the packages listed keep their records.
@@ -174,6 +164,8 @@ def main():
             raise RuntimeError(
                 "FrankenPHP loads other modules than PHP: " + ", ".join(sorted(report["mismatched"]))
             )
+        if failed:
+            raise RuntimeError(f"Archives not published: {', '.join(sorted(failed))}")
         return
     matches = [row for row in packages if row["id"] == args.id]
     if len(matches) != 1:
@@ -183,13 +175,13 @@ def main():
     inputs = directory / "inputs" / f"{args.id}.json"
     if args.command == "prepare":
         if package["engine"] == "spc":
-            published = previous_record(package, document["catalogues"]).get("sources")
+            previous = previous_record(package, document["catalogues"]).get("sources")
             # A source whose site stays down can also come from the other compiled
             # service on the same branch and target, which links the same libraries:
             # a FrankenPHP never published has no record of its own.
             other = next(iter(COMPILED - {package["service"]}))
             sibling = previous_record(package | {"service": other}, document["catalogues"]).get("sources")
-            prepared = prepare(package, args.workspace, args.cache, published, sibling)
+            prepared = prepare(package, args.workspace, args.cache, previous, sibling)
             write_json(inputs, prepared)
             changed = selected_packages([prepared], document["catalogues"], force=document["force"])
             output("should-build", str(bool(changed)).lower())
@@ -231,13 +223,11 @@ def main():
             result = verify(package, result, directory)
             write_json(path, result)
             output("archive", str((directory / result["filename"]).resolve()))
-        elif args.command == "stage-sources":
+        else:
             if package.get("engine") != "spc":
                 raise ValueError("Only compiled PHP packages stage their sources")
-            staged = stage_sources(result, args.workspace, args.staged, store().list_keys())
+            staged = stage_sources(result, args.workspace, args.staged, published)
             print(json.dumps({"staged": staged}))
-        else:
-            store().publish_archive(package, result, directory / result["filename"])
 
 
 if __name__ == "__main__":

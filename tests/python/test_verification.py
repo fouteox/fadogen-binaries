@@ -102,11 +102,11 @@ class VerificationTests(unittest.TestCase):
                 header[64:68] = b"PE\0\0"
                 struct.pack_into("<H", header, 68, machine)
                 with zipfile.ZipFile(archive, "w") as output:
-                    for name in ["redis-server.exe", "redis-cli.exe"]:
-                        output.writestr("redis-8.10.1/" + name, header)
+                    for name in ["bin/mysqld.exe", "bin/mysql.exe"]:
+                        output.writestr("mysql-8.10.1/" + name, header)
                 if machine == 0x8664:
                     self.assertEqual(
-                        verify_windows({"service": "redis", "version": "8.10.1"}, archive)["tests"],
+                        verify_windows({"service": "mysql", "version": "8.10.1"}, archive)["tests"],
                         [
                             "zip-integrity",
                             "required-PE-x64-executables",
@@ -117,4 +117,4 @@ class VerificationTests(unittest.TestCase):
                     )
                 else:
                     with self.assertRaisesRegex(ValueError, "x64"):
-                        verify_windows({"service": "redis", "version": "8.10.1"}, archive)
+                        verify_windows({"service": "mysql", "version": "8.10.1"}, archive)

@@ -41,8 +41,8 @@ exclude = ["oxc-node"]
 """
 
 
-def report(tree, rows=None):
-    """A cargo-about JSON report naming `rows`, or serde and the tree's own crate."""
+def report(tree, rows=None, text="Permission is hereby granted\n"):
+    """A cargo-about JSON report naming `rows`, or serde and the tree's own crate, under `text`."""
     rows = rows or [
         {"name": "serde", "version": "1.0.228", "source": REGISTRY},
         {"name": "vp_global_cli", "version": "1.10.0", "source": None},
@@ -61,7 +61,7 @@ def report(tree, rows=None):
             {
                 "name": "MIT License",
                 "id": "MIT",
-                "text": "Permission is hereby granted\n",
+                "text": text,
                 "used_by": [{"crate": package} for package in packages],
             }
         ],
@@ -75,8 +75,9 @@ def source_archive(files):
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for name, content in files.items():
             info = tarfile.TarInfo(f"vite-plus-1.10.0/{name}")
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content.encode()))
+            data = content.encode()
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
 
 
@@ -164,7 +165,7 @@ class RenderTests(unittest.TestCase):
 
 
 class GenerateTests(unittest.TestCase):
-    def generate(self, settings, files, os_name="windows", arch="x86_64"):
+    def generate(self, settings, files, os_name="windows", arch="x86_64", **reported):
         """Runs `generate` against a fake cargo-about, returning its commands and the notice."""
         calls = []
 
@@ -173,10 +174,13 @@ class GenerateTests(unittest.TestCase):
             calls.append({"command": command, "cwd": cwd, "env": env})
             if command[0] == "cargo-about":
                 tree = Path(cwd)
-                calls[-1]["manifest"] = (tree / "Cargo.toml").read_text()
+                calls[-1]["manifest"] = (tree / "Cargo.toml").read_text(encoding="utf-8")
                 output = Path(command[command.index("--output-file") + 1])
-                output.write_text(json.dumps(report(tree)))
-                calls[-1]["config"] = tomllib.loads(Path(command[command.index("--config") + 1]).read_text())
+                # cargo-about writes its report without escaping it to ASCII.
+                document = json.dumps(report(tree, **reported), ensure_ascii=False)
+                output.write_text(document, encoding="utf-8")
+                config = Path(command[command.index("--config") + 1])
+                calls[-1]["config"] = tomllib.loads(config.read_text(encoding="utf-8"))
 
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.tar.gz"
@@ -187,7 +191,7 @@ class GenerateTests(unittest.TestCase):
                 patch("runtime_packages.crates.subprocess.run", side_effect=run),
             ):
                 crates.generate(source, settings, os_name, arch, "vp 1.10.0", notice)
-            return calls, notice.read_text()
+            return calls, notice.read_text(encoding="utf-8")
 
     def test_vp_is_resolved_with_its_pinned_nightly_and_the_members_it_links(self):
         calls, notice = self.generate(
@@ -214,6 +218,22 @@ class GenerateTests(unittest.TestCase):
         self.assertIn("--fail", command)
         self.assertNotIn("--locked", command)
         self.assertIn("- serde 1.0.228", notice)
+
+    def test_a_runner_whose_code_page_is_not_utf_8_keeps_every_character(self):
+        text = "Copyright Łukasz \u201cana\u201d 日本"
+        workspace = f"# {text}\n{WORKSPACE}"
+        with patch("io.text_encoding", side_effect=lambda encoding, stacklevel=2: encoding or "cp1252"):
+            calls, notice = self.generate(
+                {"manifest": "crates/vp_global_cli/Cargo.toml", "members": ["crates/*"]},
+                {
+                    "Cargo.toml": workspace,
+                    "Cargo.lock": f"# {text}\n{LOCK}",
+                    "rust-toolchain.toml": f'# {text}\n[toolchain]\nchannel = "nightly-2026-08-02"\n',
+                },
+                text=f"{text}\n",
+            )
+            self.assertIn(text, calls[1]["manifest"])
+            self.assertIn(f"````text\n{text}\n````\n", notice)
 
     def test_garage_is_resolved_locked_under_the_licenses_it_adds(self):
         calls, _ = self.generate(

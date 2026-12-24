@@ -583,11 +583,14 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 patch("runtime_packages.php.subprocess.run", go_build),
                 patch("runtime_packages.php.go_module_licenses", licenses),
                 # The fixture's images are not PE files: their imports are not read.
+                patch("runtime_packages.php.add_runtime", return_value="14.52") as runtime,
                 patch("runtime_packages.php.check_zip") as checked,
                 patch.dict(os.environ, {"GITHUB_SHA": "f" * 40}),
             ):
                 result = build_windows(package, work / "output", cache, work / "workspace")
             checked.assert_called_once()
+            runtime.assert_called_once()
+            self.assertEqual((runtime.call_args.args[0], runtime.call_args.args[2]), ("frankenphp", "x86_64"))
             self.assertEqual(checked.call_args.args[0::2], ("frankenphp", ""))
             self.assertEqual(len(built), 1)
             with zipfile.ZipFile(work / "output" / result["filename"]) as archive:
@@ -616,7 +619,8 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             self.assertEqual(contents["brotlidec.dll"], b"vcpkg brotli")
             self.assertEqual(contents["ext/php_xdebug.dll"], b"xdebug ts")
             self.assertEqual(contents["ext/php_redis.dll"], b"redis ts")
-            self.assertEqual(json.loads(contents["PROVENANCE.json"])["frankenphp"], "1.14.1")
+            provenance = json.loads(contents["PROVENANCE.json"])
+            self.assertEqual((provenance["frankenphp"], provenance["visual_c_runtime"]), ("1.14.1", "14.52"))
 
 
 class WindowsFrankenPHPQualificationTests(unittest.TestCase):

@@ -28,5 +28,3 @@ jobs:
         run: |
           uv run --locked ruff check .github/scripts/package-*.py .github/scripts/native_packages .github/scripts/runtime_packages tests/python
           uv run --locked ruff format --check .github/scripts/package-*.py .github/scripts/native_packages .github/scripts/runtime_packages tests/python
-      - name: Check remaining shell entry points
-        run: shellcheck --severity=warning .github/scripts/*.sh

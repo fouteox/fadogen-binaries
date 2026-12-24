@@ -9,11 +9,15 @@ publication path. Windows remains a vendor repackage; PHP remains a source build
 through static-php-cli. This migration changes how the services are manufactured,
 not how users obtain them.
 
-Windows vendors publish on their own schedule. The plan probes the vendor archive
-for the Homebrew version; when it is missing, the plan keeps the newest vendor
-release of the same major that exists, from the vendor's release list or the
-published catalogue, and reports the lag in the run summary. The next scheduled
-plan picks the Homebrew version up once the vendor publishes it.
+Windows vendors publish on their own schedule, and none publishes a checksum worth
+more than the archive beside it. `.github/config/windows-vendors.json` therefore
+pins the version and the SHA-256 of each archive: the plan serves that version, the
+build refuses any other content, and the checksum enters the fingerprint. The
+workflow Windows vendor archives reads the versions Homebrew serves every night and
+proposes the pins of those the vendor publishes in a pull request, which a
+maintainer reviews. Until it merges, the published archive stays and the run summary
+of Package Services reports the lag. The workflow needs the repository setting that
+lets GitHub Actions create pull requests.
 
 A Windows package is the vendor archive under Fadogen's root directory, minus the
 files `native_packages/windows_files.py` leaves out. That module is the one list,
@@ -35,7 +39,6 @@ asks of the server; each rule says why. In short:
   the wxWidgets libraries only StackBuilder loads, the test programs of
   PostgreSQL's own build, the documentation sources, headers, `pgxs` and the
   import and static libraries.
-- Redis keeps `redis-server.exe` and `redis-cli.exe`.
 - PHP leaves out `phpdbg`, `php-win.exe`, `deplister.exe`, the two extensions of
   PHP's own test suite, and the Firebird, Oracle, SNMP and COM extensions, which
   neither the `modules` field nor the application's `php.ini` lists; FrankenPHP also every
@@ -43,17 +46,37 @@ asks of the server; each rule says why. In short:
   flavours it does not import. No extension the `modules` field lists is left out:
   that is a product decision.
 - MySQL keeps every file, which Oracle signs, but the debug builds of its plugins
-  in `lib/plugin/debug`: only `mysqld-debug.exe` loads them, and Oracle's ZIP does
-  not ship that server.
+  in `lib/plugin/debug` and of the libraries beside its programs: only
+  `mysqld-debug.exe` loads them, and Oracle's ZIP does not ship that server.
+
+Programs compiled with MSVC import the Visual C++ runtime, which Windows does not
+provide. `native_packages/windows_runtime.py` puts it beside the programs of every
+archive whose images import it, the vendor repackages, the compiled archives, PHP
+and FrankenPHP alike, so none depends on a Redistributable the user would install.
+The DLLs come from one package Microsoft publishes for Visual Studio, pinned by URL
+and SHA-256. A runtime serves the images of its own toolset and of earlier ones:
+the check below refuses an image linked by a later toolset, and the pin then moves.
+
+Redis is compiled with MSYS2 instead (`native_packages/msys2.py`), and its archive
+carries `msys-2.0.dll`, not the Visual C++ runtime.
+`.github/config/msys2.json` pins every package of that toolchain by version and
+SHA-256, with the source of the runtime. The build unpacks them into a directory of
+its own and uses nothing of the MSYS2 the runner image installs. The pins enter the
+fingerprint of the archive. They move when a maintainer runs the command below and
+commits the result, for a security fix of the runtime for instance:
+
+```sh
+uv run --locked python .github/scripts/package-services.py update-msys2
+```
 
 Every archive is checked after it is written: it must hold no file a rule leaves
 out, every file `REQUIRED` names, and no image importing a DLL that neither the
-archive nor Windows provides, apart from the Visual C++ runtime the vendor
-archives expect installed and a few optional runtimes, such as Firebird's client
-or the Perl, Python and Tcl of PostgreSQL's procedural languages. A rule that
-leaves out a needed library fails the build, not the user. The packager digests
-of the Windows vendor, source and PHP targets cover the module, so changing a
-rule repackages every Windows archive on the next production run.
+archive nor Windows provides, apart from a few optional runtimes, such as
+Firebird's client or the Perl, Python and Tcl of PostgreSQL's procedural
+languages. A rule that leaves out a needed library fails the build, not the user.
+The packager digests of the Windows vendor, source and PHP targets cover both
+modules, so changing a rule or the runtime repackages every Windows archive on the
+next production run.
 
 The removed implementation maintained service recipes, transitive dependency
 recipes, source patches, upstream recipe synchronization, duplicate bottle/source
@@ -203,9 +226,9 @@ For a copyleft Homebrew bottle, the plan names:
 
 Any of them without a checksum fails the package, reported as unavailable, rather
 than mirroring unverified bytes. Windows MariaDB and MySQL name the vendor's source
-release of the archive's version. The Redis port for Windows publishes binaries
-without its Windows changes or build scripts, so its mirrored source is the upstream
-Redis release of the same version, which lacks those changes. A source URL Homebrew
+release of the archive's version. Windows Redis names the release it is compiled
+from, unmodified, and the source package of the MSYS2 runtime it ships, which is
+under the LGPL. A source URL Homebrew
 publishes for the same version keeps Homebrew's checksum; any other is hashed at plan
 time. Libraries a vendor bundles inside its archive, such as those of EnterpriseDB's
 PostgreSQL build, are not examined.
@@ -269,12 +292,14 @@ Arm64 majors in Package Services, PHP, FrankenPHP and vp in Package Runtimes.
   cached.
 - **Signer.** The repository variable `WINDOWS_SIGNING` names it. Unset or
   `dry-run`, the default, nothing changes: the job log, the run summary and
-  `<id>-evidence/signing.json` list what would be signed and what the cache would
-  provide. A real provider (Azure Artifact Signing, SSL.com eSigner or Certum
+  `<id>-evidence/signing.json` list what would be signed. A real provider (Azure Artifact Signing, SSL.com eSigner or Certum
   SimplySign, once one is chosen) is a class registered in `PROVIDERS`, with one
   `sign(paths)` method that signs and timestamps a batch in place. It reads its
   secrets from the environment, which the workflow passes only from a protected
-  GitHub environment, and prints no secret. Pull requests always run the dry run.
+  GitHub environment, and prints no secret. It also needs the credentials of the
+  bucket for its cache and lease, which no job that runs upstream code holds: the
+  step then moves to a job of its own, between the build and the publication. Pull
+  requests always run the dry run.
   A name with no provider behind it fails the job instead of publishing unsigned
   archives.
 - **One session at a time.** A real signing session holds a lease,
@@ -293,9 +318,9 @@ fingerprint (`deps`) differs from the catalogue, or when it is forced: Package
 Services takes `force_rebuild` (`mariadb@12 redis`), Package PHP and Package
 Runtimes take `force`, which rebuilds every package of the workflow. The
 fingerprint covers the frozen inputs and the packager digest. For Windows, that
-digest covers the downloader, `vendor.py` and `windows_files.py` for the vendor
-archives, `windows_source.py` and `windows_files.py` for the compiled ones, and
-`php.py` and `windows_files.py` for the Windows packages of PHP and FrankenPHP.
+digest covers `windows_files.py` and `windows_runtime.py`, with `vendor.py` for the
+vendor archives, `windows_source.py` for the compiled ones, and `php.py` for the
+Windows packages of PHP and FrankenPHP.
 
 So a change to what an archive keeps needs no forced run. Its merge on `main`
 starts Package Services and Package PHP, whose path filters cover the scripts.

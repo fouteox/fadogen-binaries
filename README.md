@@ -13,24 +13,31 @@ packager and publisher; PHP reuses its verification and publication workflow.
 | MariaDB | 10, 11, 12 | Homebrew | Homebrew | MariaDB archive |
 | MySQL | 8, 9 | Homebrew | Homebrew | Oracle archive |
 | PostgreSQL | 15-19 | Homebrew | Homebrew | EnterpriseDB archive |
-| Redis | 8 | Homebrew | Homebrew | Existing community source |
+| Redis | 8 | Homebrew | Homebrew | Compiled from the Redis release |
 | Valkey | 9 | Homebrew | Homebrew | Unavailable |
 
 Windows Arm64 has its own catalogue, `metadata-services-windows-arm64.json`. No
 vendor builds these servers for Windows Arm64. A major whose source supports MSVC
 on Arm64 is compiled from its upstream source release on the `windows-11-arm`
 runner, the majors that the `compiled` key of the Arm64 target lists. Every other
-entry serves the Windows x86_64 archive, marked `"emulated": true`, which Windows
-on Arm runs under emulation.
+entry serves an x86_64 archive, marked `"emulated": true`, which Windows on Arm
+runs under emulation.
 
 | Service | Native on Windows Arm64 | Why the other majors stay emulated |
 | --- | --- | --- |
 | PostgreSQL | 19, compiled with Meson and MSVC against vcpkg's OpenSSL, ICU, libxml2, libxslt, LZ4, Zstandard and zlib, after its regression and isolation suites pass | MSVC on AArch64, and the memory barriers it needed, entered PostgreSQL in 19 only |
 | MariaDB | 10, 11 and 12, compiled with CMake and MSVC, bundling wolfSSL, zlib and PCRE2 as its x64 archive does, after the `main` suite of mysql-test-run passes | |
 | MySQL | None | Oracle does not support the platform, and the community patches were never merged |
-| Redis | None | The Windows port runs on Cygwin or MSYS2, which have no Arm64 port |
+| Redis | None | Its Windows build needs the runtime of MSYS2, which has no Arm64 port |
 
-A compiled archive keeps the layout of the vendor's x64 archive, holds every
+Redis publishes no Windows build. It calls `fork` to save its data set, which
+Windows does not offer, so it is compiled for x64 on `windows-2025` with the GCC of
+[MSYS2](https://www.msys2.org), whose runtime brings Cygwin's `fork`. The suites of
+Redis that cover its data types, scripting, persistence and shutdown must pass
+before the archive is made. It holds `redis-server.exe`, `redis-cli.exe` and
+`msys-2.0.dll`, the runtime they load.
+
+An archive compiled with MSVC keeps the layout of the vendor's x64 archive, holds every
 library it loads, all checked to be Arm64 images, and the license text of each
 in `licenses/`. Its libraries are all under permissive licenses, and the build
 refuses a vcpkg port whose reviewed license is missing or copyleft. Before
@@ -147,9 +154,10 @@ tap commits do not. Metadata is never recomputed from a different checkout or
 restated without building the corresponding archive.
 
 Each successful job tests the **final compressed archive** after extraction and
-movement to a path with spaces, then attests and uploads those exact bytes. Archive
-names include the full SHA-256. Only uploaded-success receipts reach the metadata
-job, which rereads the current metadata and merges those entries. Supported entries
+movement to a path with spaces, attests those exact bytes and hands them to the
+publication job with their receipt. Archive names include the full SHA-256. That job
+uploads each archive, rereads the current metadata and merges the entries whose
+archive is in the bucket. Supported entries
 whose replacement failed keep their published package. Production runs are serialized; storage access
 errors fail the job instead of replacing metadata with an empty object.
 
@@ -161,8 +169,9 @@ released; no compatibility catalogue or historical archive retention is maintain
 An unsuccessful publication or a different remote snapshot prevents cleanup.
 Unrelated R2 objects and archives belonging to PHP or independent utilities are
 outside its scope. `update-metadata` provides a local preview without deleting objects.
-GitHub stores small plans, receipts and test evidence for seven days, not the
-runtime archives or a permanent multi-gigabyte cache.
+GitHub stores small plans, receipts and test evidence for seven days, and the
+archives on their way to the publication job for one day, not a permanent
+multi-gigabyte cache.
 
 Every package under a GPL, LGPL or AGPL license, and every such library in a
 Homebrew closure, has its corresponding source mirrored on binaries.fadogen.app under
@@ -171,14 +180,21 @@ with its patches and resources. Each catalogue entry lists them under `sources`,
 the publisher uploads them before any catalogue refers to them, then deletes those no
 catalogue lists anymore. See [corresponding sources](docs/native-packaging.md#corresponding-sources).
 
-Pull requests run Unix packaging and runtime qualification without signing secrets,
-R2 writes or attestations. Windows keeps its existing vendor downloader, leaves out the files
-Fadogen does not use (`native_packages/windows_files.py`, see
-[the packaging notes](docs/native-packaging.md)), and adds ZIP integrity, required
+Only the publication job of a production run receives the credentials of the bucket.
+It runs in the `publish` GitHub environment, where the `R2_*` secrets belong, with
+`main` as its only deployment branch. It runs no upstream code: the packaging jobs hand it their verified archives and receipts as
+workflow artifacts. Every other job reads the catalogues over HTTPS, as the
+application does.
+
+Pull requests run packaging and qualification without signing secrets, R2 access or
+attestations. Windows repackages vendor archives whose version and SHA-256 the
+repository pins, leaves out the files Fadogen does not use
+(`native_packages/windows_files.py`, see [the packaging notes](docs/native-packaging.md)),
+ships the Visual C++ runtime they import, and adds ZIP integrity, required
 executable, PE x64 and PE import checks. **These are structural checks, not
 Windows execution tests.** A missing release, source-only ZIP or incorrect layout
-fails instead of being published as a working runtime. The Redis community source
-is not equivalent to an official cross-platform Redis release.
+fails instead of being published as a working runtime. The archives compiled here,
+Redis among them, are run on Windows before publication.
 
 Before a new Windows archive is verified and published, its unsigned images go
 through the signing step, a dry run until a certificate provider is chosen. Each

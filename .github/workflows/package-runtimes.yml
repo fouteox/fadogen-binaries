@@ -56,7 +56,8 @@ permissions:
   contents: read
 
 # Publishing runs stay serialized. A new commit on a PR cancels the run it
-# supersedes.
+# supersedes. Only the publication job holds the credentials of the bucket: it
+# runs no upstream code. The others read the catalogues as the application does.
 concurrency:
   group: package-runtimes-${{ inputs.php && 'php' || 'tools' }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -88,22 +89,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           TOOL: ${{ inputs.tool }}
           FORCE: ${{ inputs.force }}
-          PUBLISH: ${{ steps.mode.outputs.publish }}
           PHP_CATALOGUE: ${{ inputs.php }}
           # A real signer enters the fingerprint of every Windows package, so
           # choosing one rebuilds and signs each once. Pull requests never sign.
           WINDOWS_SIGNING: ${{ steps.mode.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: |
           args=()
           [[ "$PHP_CATALOGUE" != true ]] || args+=(--php)
           [[ -z "$TOOL" || "$TOOL" == all ]] || args+=(--tools "$TOOL")
           [[ "$FORCE" != true && "$EVENT" != pull_request ]] || args+=(--force)
-          [[ "$PUBLISH" != true ]] || args+=(--remote)
           uv run --locked --no-dev python .github/scripts/package-runtimes.py plan "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -206,11 +200,6 @@ jobs:
         env:
           PACKAGE_ID: ${{ matrix.id }}
           WINDOWS_SIGNING: ${{ needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
-          AWS_ACCESS_KEY_ID: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ACCESS_KEY_ID || '' }}
-          AWS_SECRET_ACCESS_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_SECRET_ACCESS_KEY || '' }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_BUCKET_NAME || '' }}
-          R2_ENDPOINT: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ENDPOINT || '' }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py sign --id "$PACKAGE_ID"
       - name: Hide Linuxbrew on the disposable runner
         if: steps.prepare.outputs.should-build == 'true' && matrix.os == 'linux'
@@ -240,27 +229,12 @@ jobs:
         if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true'
         with:
           subject-path: ${{ steps.verify.outputs.archive }}
-      - name: Publish this verified archive
-        if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true'
-        env:
-          PACKAGE_ID: ${{ matrix.id }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: uv run --locked --no-dev python .github/scripts/package-runtimes.py publish-archive --id "$PACKAGE_ID"
-      # Only the publication job writes under sources/, the prefix the shared
-      # cleanup owns. A build hands over the files the bucket lacks.
+      # Only the publication job writes to the bucket. A build hands over its
+      # archive, and the corresponding sources the bucket does not serve yet.
       - name: Stage the corresponding sources the bucket lacks
         if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true' && matrix.engine == 'spc'
         env:
           PACKAGE_ID: ${{ matrix.id }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py stage-sources --id "$PACKAGE_ID"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true' && matrix.engine == 'spc'
@@ -274,8 +248,12 @@ jobs:
         if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true'
         with:
           name: runtime-published-${{ github.run_attempt }}-${{ matrix.id }}
-          path: dist/runtimes/${{ matrix.id }}.json
-          retention-days: 7
+          path: |
+            dist/runtimes/${{ matrix.id }}.json
+            ${{ steps.verify.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -294,8 +272,9 @@ jobs:
         run: security delete-keychain "$SIGNING_KEYCHAIN"
 
   publish:
-    name: Reconcile runtime catalogues
+    name: Publish archives and reconcile runtime catalogues
     needs: [plan, package]
+    environment: publish
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     # The utility and PHP catalogues share mirrored sources with the service
@@ -320,7 +299,7 @@ jobs:
           pattern: runtime-sources-${{ github.run_attempt }}-*
           path: dist/php-sources
           merge-multiple: true
-      - name: Mirror sources, switch catalogues, verify remote state, and remove unreferenced objects
+      - name: Upload archives, mirror sources, switch catalogues, verify remote state, and remove unreferenced objects
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

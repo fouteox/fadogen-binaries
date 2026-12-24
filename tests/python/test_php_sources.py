@@ -231,13 +231,13 @@ class SourceTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(content)
             receipt = {"corresponding_sources": entries}
-            keys = stage_sources(receipt, workspace, staged, {source_key(entries[0])})
+            keys = stage_sources(receipt, workspace, staged, {source_key(entries[0])}.__contains__)
             self.assertEqual(keys, [source_key(entries[1]), source_key(entries[2])])
             self.assertEqual((staged / source_key(entries[2])).read_bytes(), b"iconv")
             self.assertFalse((staged / source_key(entries[0])).exists())
             (workspace / "corresponding" / source_key(entries[2])).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "changed after the build"):
-                stage_sources(receipt, workspace, Path(temporary) / "again", set())
+                stage_sources(receipt, workspace, Path(temporary) / "again", lambda key: False)
 
     def test_provenance_names_the_recipe_commit(self):
         from runtime_packages.php import recipe_commit

@@ -1,6 +1,7 @@
 """R2 failures cannot turn existing publication metadata into an empty catalog."""
 
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -8,9 +9,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from native_packages.storage import Store
+from native_packages import storage
+from native_packages.common import read_json
+from native_packages.planning import archive_name
+from native_packages.storage import Store, publish_archives, published, read_catalogues
 from test_planning import package
 
 
@@ -101,6 +106,98 @@ class MemoryStore(Store):
                 {"Deleted": [{"Key": key} for key in keys if key != self.delete_error], "Errors": errors}
             )
         raise AssertionError(f"Unexpected S3 operation: {arguments}")
+
+
+def built(row, directory, content):
+    """The receipt of a verified build of `row`, its archive below `directory`."""
+    checksum = hashlib.sha256(content.encode()).hexdigest()
+    receipt = row | {
+        "filename": archive_name(row, checksum),
+        "sha256": checksum,
+        "verified_sha256": checksum,
+    }
+    (Path(directory) / receipt["filename"]).write_text(content)
+    return receipt
+
+
+class ArchivePublicationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.packages = [package(), package(os="linux", runner="ubuntu-24.04-arm")]
+        self.receipts = [built(row, self.directory, f"archive for {row['os']}") for row in self.packages]
+        self.store = MemoryStore({})
+
+    def test_the_archives_the_builds_handed_over_are_uploaded(self):
+        uploaded, failed = publish_archives(self.store, self.packages, self.receipts, self.directory)
+        self.assertEqual((uploaded, failed), (self.receipts, {}))
+        self.assertEqual(
+            self.store.objects,
+            {
+                self.receipts[0]["filename"]: "archive for darwin",
+                self.receipts[1]["filename"]: "archive for linux",
+            },
+        )
+
+    def test_a_package_that_fails_keeps_the_others(self):
+        def altered(archive):
+            archive.write_text("other")
+
+        def refused(archive):
+            self.store.failed_upload = archive.name
+
+        def unplanned(archive):
+            self.packages.pop(0)
+
+        for fail in [altered, Path.unlink, refused, unplanned]:
+            with self.subTest(fail=fail.__name__):
+                self.setUp()
+                fail(self.directory / self.receipts[0]["filename"])
+                uploaded, failed = publish_archives(self.store, self.packages, self.receipts, self.directory)
+                self.assertEqual(uploaded, self.receipts[1:])
+                self.assertEqual(list(failed), ["redis-8-darwin-arm64"])
+                self.assertEqual(list(self.store.objects), [self.receipts[1]["filename"]])
+
+
+class PublicReadTests(unittest.TestCase):
+    """What a job without credentials knows of the bucket."""
+
+    def serve(self, objects):
+        def urlopen(request, timeout):
+            self.assertIsNone(request.get_header("Authorization"))
+            name = request.full_url.removeprefix(storage.PUBLIC + "/")
+            if name not in objects:
+                raise HTTPError(request.full_url, objects.get("status", 404), "", {}, None)
+            return io.BytesIO(b"" if request.get_method() == "HEAD" else objects[name].encode())
+
+        patched = patch.object(storage, "urlopen", urlopen)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_an_absent_catalogue_reads_as_empty(self):
+        self.serve({"metadata-php.json": '{"8.5": {}}'})
+        with tempfile.TemporaryDirectory() as directory:
+            read_catalogues(["metadata-php.json", "metadata-new.json"], Path(directory) / "metadata")
+            self.assertEqual(read_json(Path(directory) / "metadata/metadata-php.json"), {"8.5": {}})
+            self.assertEqual(read_json(Path(directory) / "metadata/metadata-new.json"), {})
+
+    def test_any_other_answer_is_an_error_not_an_empty_catalogue(self):
+        self.serve({"status": 403})
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(HTTPError):
+            read_catalogues(["metadata-php.json"], directory)
+        with self.assertRaises(HTTPError):
+            published("sources/a/b")
+
+    def test_a_catalogue_that_is_no_object_is_refused(self):
+        self.serve({"metadata-php.json": "[]"})
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "Invalid"):
+            read_catalogues(["metadata-php.json"], directory)
+
+    def test_a_served_source_is_known(self):
+        self.serve({"sources/a/x.tar.gz": "x"})
+        self.assertTrue(published("sources/a/x.tar.gz"))
+        self.assertFalse(published("sources/b/y.tar.gz"))
 
 
 class CatalogueTests(unittest.TestCase):

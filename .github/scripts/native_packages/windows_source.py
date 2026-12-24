@@ -4,6 +4,9 @@ PostgreSQL supports MSVC on Arm64 from release 19, but EnterpriseDB, the only
 Windows distribution, ships x64 alone. The archive keeps the layout of
 EnterpriseDB's `pgsql` directory, so the application finds `bin`, `lib` and
 `share` where the x64 archive has them.
+
+Redis publishes no Windows build at all: it is compiled for x64 with MSYS2,
+which has no Arm64 toolchain. Windows on Arm runs that archive under emulation.
 """
 
 import json
@@ -19,19 +22,22 @@ import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from .common import digest, file_digest, write_json
-from .copyleft import copyleft
+from . import msys2
+from .common import digest, file_digest, read_json, write_json
+from .copyleft import copyleft, unique, vendor_sources
 from .download import Downloader
 from .homebrew import Unavailable
 from .planning import archive_name
 from .smoke import free_port, require
-from .windows_files import REQUIRED, check_zip, digest_files, prune_tree
+from .windows_files import REQUIRED, RUNTIME_LIBRARY, check_zip, digest_files, prune_tree
+from .windows_runtime import RUNTIME_VERSION, add_runtime
 
 REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
 
 SOURCE_RELEASES = {
     "mariadb": "https://archive.mariadb.org/mariadb-{version}/source/mariadb-{version}.tar.gz",
     "postgresql": "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.bz2",
+    "redis": "https://download.redis.io/releases/redis-{version}.tar.gz",
 }
 
 # The libraries PostgreSQL links on Windows come from vcpkg, at a release tag.
@@ -122,7 +128,8 @@ def build_tools():
 
 
 def packager_digest():
-    files = {"windows_source.py": Path(__file__), **digest_files()}
+    folder = Path(__file__).parent
+    files = {name: folder / name for name in ["msys2.py", "windows_source.py"]} | digest_files()
     return digest({name: file_digest(path) for name, path in files.items()})
 
 
@@ -144,6 +151,8 @@ def source_release(service, version, formula, digest_of):
 def components(service, version, source, arch):
     """What a compiled package is made from, which its fingerprint covers."""
     rows = [{"name": service, "version": version, "sha256": source["sha256"], "role": "source"}]
+    if service == "redis":
+        return rows + msys2.components(read_json(msys2.PINS))
     if service in VCPKG_PORTS:
         rows += [
             {
@@ -164,6 +173,14 @@ def components(service, version, source, arch):
         {"name": "win_flex_bison", "version": "2.5.25", "sha256": WIN_FLEX_BISON["sha256"], "role": "tool"}
     )
     return rows
+
+
+def corresponding_sources(service, version, license, formula, digest_of):
+    """The sources of the copyleft parts of a compiled archive."""
+    sources = vendor_sources(service, version, license, formula, digest_of)
+    if service == "redis":
+        sources = unique([*sources, msys2.runtime_source(read_json(msys2.PINS))])
+    return sources
 
 
 def _environment():
@@ -245,50 +262,6 @@ def port_licenses(tree, reviewed=PORT_LICENSES):
     return licenses
 
 
-# The C and C++ runtime DLLs Microsoft lets an application carry beside it, so
-# the archive runs where no Visual C++ Redistributable is installed.
-RUNTIME_PREFIXES = ("vcruntime", "msvcp", "concrt", "vccorlib")
-REDIST_ARCHITECTURES = {"arm64": "arm64"}
-
-
-def visual_studio():
-    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    result = subprocess.run(
-        [str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    installation = Path(result.stdout.strip())
-    if not installation.is_dir():
-        raise ValueError("vswhere names no Visual Studio installation")
-    return installation
-
-
-def copy_runtime(destination, arch):
-    """Copy the newest Visual C++ runtime of `arch` that Visual Studio redistributes into `destination`.
-
-    Returns the redistributable's version, which PROVENANCE.json records.
-    """
-    redist = visual_studio() / "VC/Redist/MSVC"
-    versions = sorted(
-        (path for path in redist.iterdir() if re.fullmatch(r"\d+(?:\.\d+)+", path.name)),
-        key=lambda path: [int(part) for part in path.name.split(".")],
-    )
-    for version in reversed(versions):
-        folders = sorted((version / REDIST_ARCHITECTURES[arch]).glob("Microsoft.VC*.CRT"))
-        if folders:
-            from runtime_packages.smoke import WINDOWS_MACHINES, portable_machine
-
-            # The Arm64 folder also holds x64 DLLs, such as vcruntime140_1.dll,
-            # for the x64 code of an Arm64EC process: they are left out.
-            for library in sorted(folders[-1].glob("*.dll")):
-                if portable_machine(library) == WINDOWS_MACHINES[arch]:
-                    shutil.copy2(library, destination / library.name)
-            return version.name
-    raise ValueError(f"Visual Studio redistributes no {arch} C runtime under {redist}")
-
-
 def imported_libraries(path):
     """The DLL names a PE image imports, read from its import directory."""
     data = path.read_bytes()
@@ -321,24 +294,24 @@ def imported_libraries(path):
         entry += 20
 
 
-def verify_imports(root, evidence, system=None):
+def verify_imports(root, evidence, system=None, programs="bin"):
     """Refuse an image importing a DLL that neither the archive nor Windows itself provides.
 
     A runner has the Visual C++ Redistributable installed, a user's machine may
     not: a runtime DLL must come from the archive even when System32 has one.
     Extension DLLs in `lib` load in the server's process, whose own directory
-    is `bin`.
+    is `programs`.
     """
     system = Path(system or Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
     images = [path for path in sorted(root.rglob("*")) if path.suffix.lower() in {".exe", ".dll"}]
-    shipped = {path.name.lower() for path in (root / "bin").iterdir()}
+    shipped = {path.name.lower() for path in (root / programs).iterdir()}
     missing = {}
     for image in images:
         for name in imported_libraries(image):
             lower = name.lower()
             if lower in shipped or lower.startswith(("api-ms-", "ext-ms-")):
                 continue
-            if not lower.startswith(RUNTIME_PREFIXES) and (system / name).is_file():
+            if not RUNTIME_LIBRARY.fullmatch(lower) and (system / name).is_file():
                 continue
             missing.setdefault(image.relative_to(root).as_posix(), []).append(name)
     write_json(evidence / "imports.json", {"images": len(images), "unresolved": missing})
@@ -458,7 +431,6 @@ def build_postgresql(package, work, cache):
         library.unlink()
     for library in sorted((libraries / "bin").glob("*.dll")):
         shutil.copy2(library, prefix / "bin" / library.name)
-    runtime = copy_runtime(prefix / "bin", package["arch"])
     notices = prefix / "licenses"
     notices.mkdir()
     shutil.copy2(source / "COPYRIGHT", notices / "postgresql.txt")
@@ -467,7 +439,7 @@ def build_postgresql(package, work, cache):
         if not copyright_file.is_file():
             raise ValueError(f"vcpkg installed no copyright file for {port}")
         shutil.copy2(copyright_file, notices / f"{port}.txt")
-    return prefix, licenses, runtime
+    return prefix, licenses
 
 
 # MariaDB bundles what it links on Windows: wolfSSL, zlib and PCRE2, which its
@@ -602,17 +574,133 @@ def build_mariadb(package, work, cache):
     notices = root / "licenses"
     notices.mkdir(exist_ok=True)
     shutil.copy2(source / "COPYING", notices / "mariadb.txt")
-    # CMake's InstallRequiredSystemLibraries puts a runtime in the package,
-    # with the x64 vcruntime140_1.dll among the Arm64 ones: it is replaced by
-    # the Arm64 images of the redistributable, as for every compiled service.
-    for library in (root / "bin").glob("*.dll"):
-        if library.name.lower().startswith(RUNTIME_PREFIXES):
-            library.unlink()
-    runtime = copy_runtime(root / "bin", package["arch"])
-    return root, {}, runtime
+    return root, {}
 
 
-BUILDERS = {"mariadb": build_mariadb, "postgresql": build_postgresql}
+# Cygwin's headers declare what Redis uses behind _GNU_SOURCE alone, and define
+# the ctype functions as macros that index an array, which hiredis, compiled
+# with -Werror, would refuse for a char. GCC's support library is linked into
+# the programs, whose only DLL is then the runtime.
+REDIS_ENVIRONMENT = {"CFLAGS": "-Wno-error=char-subscripts"}
+REDIS_OPTIONS = ["MALLOC=libc", "REDIS_CFLAGS=-D_GNU_SOURCE", "REDIS_LDFLAGS=-static-libgcc"]
+# The test suite drives the server with the client and the load generator.
+# Redis's default target also builds modules for its tests, which Cygwin
+# cannot link: a DLL has to resolve every symbol, and theirs come from the server.
+REDIS_PROGRAMS = ["redis-server", "redis-cli", "redis-benchmark", "redis-check-aof", "redis-check-rdb"]
+REDIS_SHIPPED = ["redis-server.exe", "redis-cli.exe"]
+# The data types a project stores, scripting, and what Cygwin's fork, files
+# and signals carry: snapshots, the append-only file, expiry and shutdown.
+REDIS_SUITES = [
+    "unit/type/string",
+    "unit/type/incr",
+    "unit/type/list",
+    "unit/type/set",
+    "unit/type/zset",
+    "unit/type/hash",
+    "unit/type/stream",
+    "unit/expire",
+    "unit/keyspace",
+    "unit/scan",
+    "unit/multi",
+    "unit/pubsub",
+    "unit/scripting",
+    "unit/functions",
+    "unit/aofrw",
+    "unit/shutdown",
+    "integration/rdb",
+    "integration/aof",
+    "integration/aof-multi-part",
+]
+# The license of each library Redis bundles and links into its programs.
+REDIS_NOTICES = {
+    "redis.txt": "LICENSE.txt",
+    "redis-contributions.txt": "REDISCONTRIBUTIONS.txt",
+    "croaring.txt": "deps/croaring/LICENSE",
+    "fpconv.txt": "deps/fpconv/LICENSE.txt",
+    "hdr_histogram.txt": "deps/hdr_histogram/LICENSE.txt",
+    "hiredis.txt": "deps/hiredis/COPYING",
+    "lua.txt": "deps/lua/COPYRIGHT",
+    "tre.txt": "deps/tre/LICENSE",
+    "xxhash.txt": "deps/xxhash/LICENSE",
+}
+
+
+# Two tests of idempotent XADD let a mapping of 2 seconds expire during 3. The
+# server looks for expired ones every ten turns of its timer, 100 ms each and a
+# little more: the mapping can still be there. The other tests of that expiry
+# leave it 1.5 seconds.
+REDIS_EXPIRY_TESTS = "tests/unit/type/stream.tcl"
+REDIS_EXPIRY_WAIT = ("        after 3000\n", "        after 3500\n")
+
+
+def widen_expiry_wait(source):
+    """Leave the server the time to expire what two tests of its suite wait for."""
+    tests = source / REDIS_EXPIRY_TESTS
+    # Bytes: the suite holds strings that are no UTF-8, and keeps its line endings.
+    content = tests.read_bytes()
+    before, after = (wait.encode() for wait in REDIS_EXPIRY_WAIT)
+    if content.count(before) != 2:
+        raise ValueError(f"{REDIS_EXPIRY_TESTS} changed: check whether its two waits of 3 seconds remain")
+    tests.write_bytes(content.replace(before, after))
+
+
+def build_redis(package, work, cache):
+    """Compile and test Redis with the pinned MSYS2 toolchain, then gather what the archive ships."""
+    downloader = Downloader(cache)
+    version = package["version"]
+    tarball = downloader.fetch(package["source"]["url"], package["source"]["sha256"])
+    source = extract_source(tarball, work / "source", f"redis-{version}", marker="src/server.c")
+    toolchain = msys2.Toolchain(work / "msys2", downloader)
+    toolchain.run(
+        ["make", "-C", "src", "-j4", *REDIS_OPTIONS, *REDIS_PROGRAMS], REDIS_ENVIRONMENT, cwd=source
+    )
+    # The tests stop a server and read its state with `ps -o`, which MSYS2's own
+    # ps lacks. procps-ng, installed under another name for that reason, has it.
+    programs = toolchain.root / "usr/bin"
+    shutil.copy2(programs / "procps.exe", programs / "ps.exe")
+    widen_expiry_wait(source)
+    suites = [argument for suite in REDIS_SUITES for argument in ("--single", suite)]
+    try:
+        # One suite at a time: several of them measure how long the server takes,
+        # 150 ms of slack at the least, and a suite that rewrites or loads a
+        # file beside them takes more than that from the runner.
+        toolchain.run(["sh", "runtest", "--clients", "1", "--timeout", "600", *suites], {}, cwd=source)
+    finally:
+        # A failed test leaves its servers' folders, each with its log.
+        for output in (source / "tests/tmp").glob("*/std*"):
+            destination = work / "logs" / output.parent.name
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(output, destination / output.name)
+    root = work / "redis"
+    root.mkdir()
+    for program in REDIS_SHIPPED:
+        shutil.copy2(source / "src" / program, root / program)
+    toolchain.run(["strip", *REDIS_SHIPPED], {}, cwd=root)
+    shutil.copy2(toolchain.root / msys2.RUNTIME_LIBRARY, root / Path(msys2.RUNTIME_LIBRARY).name)
+    notices = root / "licenses"
+    notices.mkdir()
+    for name, path in REDIS_NOTICES.items():
+        shutil.copy2(source / path, notices / name)
+    # linenoise states its license in its source file alone.
+    linenoise = (source / "deps/linenoise/linenoise.c").read_text(encoding="utf-8")
+    header = linenoise[
+        linenoise.index(" * Copyright") : linenoise.index(" * ---", linenoise.index(" * Copyright"))
+    ]
+    (notices / "linenoise.txt").write_text(
+        re.sub(r"^ \* ?", "", header, flags=re.MULTILINE), encoding="utf-8"
+    )
+    shutil.copy2(toolchain.root / msys2.RUNTIME_LICENSE, notices / "msys2-runtime.txt")
+    return root, {}
+
+
+BUILDERS = {"mariadb": build_mariadb, "postgresql": build_postgresql, "redis": build_redis}
+
+
+COMPILERS = {
+    "mariadb": "MSVC for Windows Arm64",
+    "postgresql": "MSVC for Windows Arm64",
+    "redis": "MSYS2's GCC for Windows x64",
+}
 
 
 def build_windows_source(package, output, cache=".cache/sources"):
@@ -624,7 +712,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
     # MAX_PATH in the regression suite's output.
     work = Path(tempfile.mkdtemp(prefix="src-", dir=os.environ.get("RUNNER_TEMP")))
     try:
-        prefix, licenses, runtime = BUILDERS[package["service"]](package, work, cache)
+        prefix, licenses = BUILDERS[package["service"]](package, work, cache)
         write_json(
             prefix / "PROVENANCE.json",
             {
@@ -635,15 +723,18 @@ def build_windows_source(package, output, cache=".cache/sources"):
                 **({"libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses}} if licenses else {}),
                 "deps": package["deps"],
                 "packager": package["packager"],
-                "visual_c_runtime": runtime,
+                **({"visual_c_runtime": RUNTIME_VERSION} if package["service"] != "redis" else {}),
                 "repository": REPOSITORY,
-                "modifications": "None to the source: compiled with MSVC for Windows Arm64.",
+                "modifications": f"None to the source: compiled with {COMPILERS[package['service']]}.",
             },
         )
         root = work / "archive" / f"{package['service']}-{package['version']}"
         root.parent.mkdir()
         prefix.rename(root)
         prune_tree(package["service"], root)
+        # CMake's InstallRequiredSystemLibraries gives MariaDB the runtime of
+        # the runner, with an x64 DLL among the Arm64 ones: it is replaced too.
+        add_runtime(package["service"], root, package["arch"], Downloader(cache))
         staged = output / f"{package['id']}.zip"
         write_zip(root, root.parent, staged)
     except Exception:
@@ -883,15 +974,94 @@ def smoke_mariadb(package, root, scratch, evidence):
     return ["install_db", "mariadbd-start", *(f"query-{name}" for name in passed), "mariadb-dump", "shutdown"]
 
 
-SMOKES = {"mariadb": smoke_mariadb, "postgresql": smoke_postgresql}
+REDIS_CHECKS = [
+    ("server", ["PING"], "PONG"),
+    ("write", ["SET", "fadogen", "native"], "OK"),
+    ("lua", ["EVAL", "return redis.call('GET', KEYS[1])", "1", "fadogen"], "native"),
+    ("fork", ["BGSAVE"], "Background saving started"),
+]
+
+
+def smoke_redis(package, root, scratch, evidence):
+    """Start, query, save in the background, stop and restart the server the way the application does."""
+    # The runtime translates the path: a user's folder may hold a space or an accent.
+    data = scratch / "donn\u00e9es dir"
+    data.mkdir()
+    port = free_port()
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("REDIS")}
+    # No library of the runner may stand in for one the archive lacks.
+    env["PATH"] = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    client = [root / "redis-cli.exe", "-h", "127.0.0.1", "-p", port]
+
+    def ask(name, *command):
+        return _checked([*client, *command], evidence, name, env=env).strip()
+
+    def serve(name):
+        log = evidence / f"{name}.log"
+        with log.open("w") as output:
+            server = subprocess.Popen(
+                [
+                    str(root / "redis-server.exe"),
+                    "--port",
+                    str(port),
+                    "--dir",
+                    str(data),
+                    "--bind",
+                    "127.0.0.1",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+        for _ in range(60):
+            if server.poll() is not None or "Ready to accept connections" in log.read_text(errors="replace"):
+                break
+            time.sleep(0.5)
+        require(
+            server.poll() is None,
+            f"redis-server exited {server.returncode}: {log.read_text(errors='replace')[-2000:]}",
+        )
+        return server
+
+    servers = [serve("server")]
+    try:
+        for name, command, expected in REDIS_CHECKS:
+            answer = ask(f"query-{name}", *command)
+            require(answer == expected, f"Redis check {name} answered {answer}")
+        for _ in range(60):
+            state = ask("persistence", "INFO", "persistence")
+            if "rdb_bgsave_in_progress:0" in state:
+                break
+            time.sleep(0.5)
+        require("rdb_last_bgsave_status:ok" in state, f"The background save failed: {state}")
+        require((data / "dump.rdb").is_file(), "The background save wrote no snapshot")
+        ask("shutdown", "SHUTDOWN", "NOSAVE")
+        servers[0].wait(timeout=60)
+        servers.append(serve("restarted"))
+        answer = ask("reload", "GET", "fadogen")
+        require(answer == "native", f"The restarted server answered {answer}")
+        ask("last-shutdown", "SHUTDOWN", "NOSAVE")
+        servers[1].wait(timeout=60)
+    finally:
+        for server in servers:
+            if server.poll() is None:
+                server.kill()
+                server.wait(timeout=60)
+    return ["redis-start", *(f"query-{name}" for name, _, _ in REDIS_CHECKS), "snapshot-reload", "shutdown"]
+
+
+SMOKES = {"mariadb": smoke_mariadb, "postgresql": smoke_postgresql, "redis": smoke_redis}
 
 
 def verify_windows_source(package, archive, evidence):
-    """Check every image is native to the target, then run the server from the final archive."""
+    """Check every image is built for the expected machine, then run the server from the final archive."""
     from runtime_packages.smoke import verify_windows_machines
 
     evidence = Path(evidence)
     evidence.mkdir(parents=True, exist_ok=True)
+    # An emulated target serves the x64 build.
+    machine = "x86_64" if package.get("emulated") else package["arch"]
     prefix = PurePosixPath(f"{package['service']}-{package['version']}")
     with zipfile.ZipFile(archive) as source:
         for name in source.namelist():
@@ -910,14 +1080,14 @@ def verify_windows_source(package, archive, evidence):
         with zipfile.ZipFile(archive) as source:
             source.extractall(scratch / "install")
         root = scratch / "install" / prefix
-        verify_windows_machines(root, package["arch"], evidence)
-        verify_imports(root, evidence)
+        verify_windows_machines(root, machine, evidence)
+        verify_imports(root, evidence, programs=PurePosixPath(REQUIRED[package["service"]][0]).parent)
         tests = SMOKES[package["service"]](package, root, scratch, evidence)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return {
         "archive_sha256": file_digest(archive),
         "pass": True,
-        "tests": ["zip-integrity", *checks, f"PE-{package['arch']}-images", "PE-imports-shipped", *tests],
+        "tests": ["zip-integrity", *checks, f"PE-{machine}-images", "PE-imports-shipped", *tests],
         "level": "functional",
     }
