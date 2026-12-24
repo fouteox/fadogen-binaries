@@ -1,26 +1,28 @@
-"""Keep the existing Windows vendor source, with explicit structural validation."""
+"""Repackage the Windows archives vendors publish, with explicit structural validation."""
 
-import json
-import os
-import re
+import shutil
 import struct
-import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
-from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from .common import file_digest, retry_network, run
+from .common import digest, file_digest, retry_network
+from .download import Downloader
 from .homebrew import Unavailable, version_key
 from .planning import archive_name
-from .windows_files import REQUIRED, check_zip, prune_zip
+from .windows_files import REQUIRED, check_zip, digest_files, kept
+from .windows_runtime import is_runtime, runtime_files
 
 # The files a Windows package keeps, and those the application runs, are
 # listed once for every Windows archive, in windows_files.py.
 
+PINS = Path(__file__).resolve().parents[2] / "config/windows-vendors.json"
 
-REDIS_RELEASES = "https://api.github.com/repos/zkteco-home/redis-windows/releases?per_page=100"
+
+def packager_digest():
+    files = {"vendor.py": Path(__file__), **digest_files()}
+    return digest({name: file_digest(path) for name, path in files.items()})
 
 
 def vendor_source(service, version):
@@ -46,25 +48,11 @@ def vendor_source(service, version):
     raise Unavailable(f"No Windows distribution configured for: {service}")
 
 
-def _request(url, *, method="GET", headers=None):
-    """A request that carries the workflow's token to the GitHub API only:
-    an anonymous call shares the runner address's hourly limit."""
-    headers = {"User-Agent": "Fadogen-Binaries", **(headers or {})}
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if urlparse(url).hostname == "api.github.com" and token:
-        headers["Authorization"] = f"Bearer {token}"
-    return Request(url, method=method, headers=headers)
-
-
-def _open(url, *, method="GET", headers=None):
-    request = _request(url, method=method, headers=headers)
-    return retry_network(lambda: urlopen(request, timeout=60))
-
-
 def published(url):
-    """Distinguish a missing release from an upstream outage, which must stop the plan."""
+    """Distinguish a missing release from an upstream outage, which must stop the update."""
+    request = Request(url, headers={"User-Agent": "Fadogen-Binaries", "Range": "bytes=0-0"})
     try:
-        with _open(url, headers={"Range": "bytes=0-0"}) as response:
+        with retry_network(lambda: urlopen(request, timeout=60)) as response:
             return response.status in (200, 206)
     except HTTPError as error:
         if error.code in (404, 410):
@@ -72,39 +60,36 @@ def published(url):
         raise
 
 
-def listed_releases(service):
-    """Vendor releases that can stand in while the vendor lags behind Homebrew."""
-    if service != "redis":
-        return []
-    with _open(REDIS_RELEASES, headers={"Accept": "application/vnd.github+json"}) as response:
-        releases = json.load(response)
-    return [
-        release["tag_name"]
-        for release in releases
-        if not release.get("draft")
-        and not release.get("prerelease")
-        and re.fullmatch(r"\d+(?:\.\d+)+", release.get("tag_name", ""))
-    ]
+def pinned_source(service, major, pins):
+    """The vendor archive of a major whose version and checksum the repository pins.
+
+    A vendor publishes no checksum the plan could trust more than the archive
+    itself: the content is fixed by a reviewed change to windows-vendors.json.
+    """
+    pin = pins.get(service, {}).get(major)
+    if pin is None:
+        raise Unavailable(f"No Windows vendor archive pinned for {service}@{major}")
+    url, root = vendor_source(service, pin["version"])
+    return {"version": pin["version"], "url": url, "root": root, "sha256": pin["sha256"]}
 
 
-class VendorSources:
-    """Resolve, at plan time, the newest vendor archive of a major that actually exists."""
+def updated_pins(pins, versions, *, probe=published, digest_of):
+    """The pins moved to the versions Homebrew serves, where the vendor publishes them.
 
-    def __init__(self, *, probe=published, releases=listed_releases):
-        self.probe, self.releases = probe, releases
-
-    def resolve(self, service, major, version, previous=None):
-        wanted = version_key(version)
-        fallbacks = {
-            candidate
-            for candidate in [*self.releases(service), previous]
-            if candidate and candidate.split(".")[0] == major and version_key(candidate) < wanted
-        }
-        for candidate in [version, *sorted(fallbacks, key=version_key, reverse=True)]:
-            url, root = vendor_source(service, candidate)
-            if self.probe(url):
-                return {"version": candidate, "url": url, "root": root}
-        raise Unavailable(f"No Windows vendor archive for {service}@{major} up to {version}")
+    `versions` maps each (service, major) to pin to Homebrew's version, or to
+    None when it serves none. The vendor may publish later: its pin then stays
+    until it does. A pin never moves back.
+    """
+    updated = {}
+    for (service, major), version in sorted(versions.items()):
+        pin = pins.get(service, {}).get(major)
+        if version and (pin is None or version_key(version) > version_key(pin["version"])):
+            url, _ = vendor_source(service, version)
+            if probe(url):
+                pin = {"version": version, "sha256": digest_of(url)}
+        if pin is not None:
+            updated.setdefault(service, {})[major] = pin
+    return updated
 
 
 def verify_windows(package, archive):
@@ -138,29 +123,53 @@ def verify_windows(package, archive):
     }
 
 
-def build_windows(package, output):
-    script = Path(__file__).resolve().parent.parent / "services-windows-downloader.sh"
+def repackage(service, source, root, destination, prefix, downloader):
+    """Write the vendor archive `source` as Fadogen's package, named from `prefix`.
+
+    The files windows_files.py leaves out stay behind and the Visual C++
+    runtime joins the programs. Names are sorted and dates fixed, so the same
+    vendor archive always gives the same package.
+    """
+    with zipfile.ZipFile(source) as upstream:
+        members = {}
+        for info in upstream.infolist():
+            relative = PurePosixPath(info.filename).relative_to(root).as_posix()
+            if not info.is_dir() and kept(service, relative):
+                members[relative] = info
+        images = [path for path in members if path.lower().endswith((".exe", ".dll"))]
+        runtime = runtime_files(
+            service,
+            (upstream.read(members[path]) for path in images if not is_runtime(path)),
+            # A target Windows runs under emulation serves the same x64 archive.
+            "x86_64",
+            downloader,
+        )
+        if runtime:
+            members = {path: info for path, info in members.items() if not is_runtime(path)}
+        with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as package:
+            for path in sorted([*members, *runtime]):
+                entry = zipfile.ZipInfo(f"{prefix}/{path}", (1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.external_attr = 0o644 << 16
+                if path in runtime:
+                    package.writestr(entry, runtime[path])
+                    continue
+                entry.file_size = members[path].file_size
+                with upstream.open(members[path]) as stream, package.open(entry, "w") as output:
+                    shutil.copyfileobj(stream, output, 1 << 20)
+
+
+def build_windows(package, output, cache=".cache/sources"):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="vendor-", dir=output) as directory:
-        upstream = package["source"]
-        if (upstream["url"], upstream["root"]) != vendor_source(package["service"], package["version"]):
-            raise ValueError(f"Windows source differs from its version: {package['id']}")
-        run(
-            [
-                "bash",
-                script,
-                package["service"],
-                package["version"],
-                upstream["url"],
-                upstream["root"],
-            ],
-            cwd=directory,
-        )
-        vendor = Path(directory) / f"{package['service']}-{package['version']}-windows-x86_64.zip"
-        source = Path(directory) / "pruned.zip"
-        prune_zip(package["service"], vendor, source, f"{package['service']}-{package['version']}")
-        checksum = file_digest(source)
-        name = archive_name(package, checksum)
-        source.rename(output / name)
-    return {**package, "filename": name, "sha256": checksum, "bytes": (output / name).stat().st_size}
+    source = package["source"]
+    if (source["url"], source["root"]) != vendor_source(package["service"], package["version"]):
+        raise ValueError(f"Windows source differs from its version: {package['id']}")
+    downloader = Downloader(cache)
+    upstream = downloader.fetch(source["url"], source["sha256"])
+    staged = output / f"{package['id']}.zip"
+    prefix = f"{package['service']}-{package['version']}"
+    repackage(package["service"], upstream, source["root"], staged, prefix, downloader)
+    checksum = file_digest(staged)
+    archive = staged.rename(output / archive_name(package, checksum))
+    return {**package, "filename": archive.name, "sha256": checksum, "bytes": archive.stat().st_size}

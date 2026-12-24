@@ -26,6 +26,7 @@ from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_mac
 from native_packages.signing import plan_fields as signing_fields
 from native_packages.vendor import published
 from native_packages.windows_files import check_zip, digest_files, prune_tree
+from native_packages.windows_runtime import add_runtime
 
 from .sources import (
     SourceCache,
@@ -1451,14 +1452,17 @@ def validate_corresponding_sources(entries):
         raise ValueError("PHP corresponding sources omit PHP or SPC")
 
 
-def stage_sources(receipt, workspace, destination, keys):
-    """Copy the corresponding sources the bucket lacks to where the workflow collects them."""
+def stage_sources(receipt, workspace, destination, published):
+    """Copy the corresponding sources the bucket lacks to where the workflow collects them.
+
+    `published` tells whether the bucket already serves a key.
+    """
     validate_corresponding_sources(receipt.get("corresponding_sources"))
     gathered, destination = Path(workspace).resolve() / "corresponding", Path(destination)
     staged = []
     for entry in receipt["corresponding_sources"]:
         key = source_key(entry)
-        if key in keys:
+        if published(key):
             continue
         if file_digest(gathered / key) != entry["sha256"]:
             raise ValueError(f"Corresponding source changed after the build: {key}")
@@ -1746,7 +1750,11 @@ def build_windows(package, output, cache, workspace=".cache/php-build"):
         shutil.rmtree(root / "dev", ignore_errors=False)
         add_pecl_dlls(root / "ext", sources)
         prune_tree("php", root)
-        write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
+        runtime = add_runtime("php", root, package["arch"], downloader)
+        write_json(
+            root / "PROVENANCE.json",
+            package | {"recipe_commit": recipe_commit(), "visual_c_runtime": runtime},
+        )
         archive = output / package["filename"]
         write_windows_zip(root, root.parent, archive)
         check_zip("php", archive, root.name)
@@ -1924,7 +1932,12 @@ def build_windows_sdk(package, workspace, output, cache):
         shutil.rmtree(root / "dev", ignore_errors=True)
         copy_snapshot_pecl_dlls(package, built["pecl"], root / "ext")
         prune_tree("php", root)
-        provenance = {"recipe_commit": recipe_commit(), "simd_guards": guards, "dependencies": dependencies}
+        provenance = {
+            "recipe_commit": recipe_commit(),
+            "simd_guards": guards,
+            "dependencies": dependencies,
+            "visual_c_runtime": add_runtime("php", root, package["arch"], downloader),
+        }
         write_json(root / "PROVENANCE.json", package | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root.parent, archive)
@@ -2258,6 +2271,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
             shutil.copyfile(Path(libraries, "share", port, "copyright"), licenses / port / "copyright")
         go_module_licenses(goroot, work / "gopath/pkg/mod", root / "frankenphp.exe", licenses / "go")
         prune_tree("frankenphp", root)
+        provenance["visual_c_runtime"] = add_runtime("frankenphp", root, package["arch"], downloader)
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()} | provenance)
         archive = output / package["filename"]
         write_windows_zip(root, root, archive)

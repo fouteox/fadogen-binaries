@@ -7,10 +7,15 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
-from .common import file_digest, read_json, write_json
+from .common import file_digest, read_json, retry_network, write_json
 from .copyleft import CATALOGUE, SOURCE_KEY, attach, fetch_verified, mirror, source_key, source_keys
-from .planning import merge_results, reconcile_catalogue
+from .planning import identity, merge_results, reconcile_catalogue
+
+# What the bucket serves, uncached: a job reads it without any credential.
+PUBLIC = "https://binaries.fadogen.app"
 
 SERVICE_ARCHIVE = re.compile(
     r"(?:mariadb|mysql|postgresql|redis|valkey)-[0-9]+(?:\.[0-9]+)+"
@@ -18,6 +23,60 @@ SERVICE_ARCHIVE = re.compile(
     r"-(?:(?:darwin|linux)-(?:arm64|x86_64)\.tar\.gz|windows-(?:arm64|x86_64)\.zip)"
 )
 SERVICE_CATALOGUE = re.compile(r"metadata-services-(?:darwin|linux|windows)-(?:arm64|x86_64)\.json")
+
+
+def _open_public(name, method="GET"):
+    """The served object `name`, or None when the bucket holds none."""
+    request = Request(f"{PUBLIC}/{name}", method=method, headers={"User-Agent": "Fadogen-Binaries"})
+    try:
+        return retry_network(lambda: urlopen(request, timeout=60))
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        return None
+
+
+def published(key):
+    """Whether the bucket already serves `key`."""
+    response = _open_public(key, "HEAD")
+    if response is None:
+        return False
+    response.close()
+    return True
+
+
+def read_catalogues(names, directory):
+    """Write the served catalogues `names` below `directory`, an absent one as empty."""
+    for name in names:
+        document = {}
+        response = _open_public(name)
+        if response is not None:
+            with response:
+                document = json.load(response)
+        if not isinstance(document, dict):
+            raise ValueError(f"Invalid public catalogue: {name}")
+        write_json(Path(directory) / name, document)
+
+
+def publish_archives(store, packages, receipts, directory):
+    """Upload the archive of each receipt a build job handed over.
+
+    Returns the receipts whose archive is in the bucket, and the reason each
+    other package keeps its published entry.
+    """
+    planned = {identity(package): package for package in packages}
+    uploaded, failed = [], {}
+    for receipt in receipts:
+        key = identity(receipt)
+        try:
+            if key not in planned:
+                raise ValueError("no such package in the frozen plan")
+            store.publish_archive(planned[key], receipt, Path(directory) / Path(receipt["filename"]).name)
+        except (OSError, RuntimeError, ValueError) as error:
+            failed[key] = str(error)
+        else:
+            uploaded.append(receipt)
+    return uploaded, failed
 
 
 def archive_references(metadata):

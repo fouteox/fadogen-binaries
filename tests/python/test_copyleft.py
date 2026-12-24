@@ -33,7 +33,7 @@ from test_planning import formula, package
 from test_runtime_catalogues import CORRESPONDING, spc_receipt
 from test_runtime_catalogues import package as runtime_package
 from test_runtime_catalogues import receipt as runtime_receipt
-from test_storage import MemoryStore, catalogue_key, entry
+from test_storage import MemoryStore, built, catalogue_key, entry
 
 spec = importlib.util.spec_from_file_location("package_services", SCRIPTS / "package-services.py")
 cli = importlib.util.module_from_spec(spec)
@@ -458,13 +458,15 @@ class PublicationTests(unittest.TestCase):
         self.assertNotIn(source_object("redis.rb"), self.store.objects)
 
     def test_the_command_fails_after_publishing_what_it_could(self):
-        row, result = self.built()
+        row, _ = self.built()
         del self.store.upstream["https://example.test/redis.rb"]
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             config = directory / "services.json"
             write_json(config, self.config)
             write_json(directory / "plan.json", {"packages": [row], "lifecycle": []})
+            (directory / "receipts").mkdir()
+            result = built(row, directory / "receipts", "archive")
             write_json(directory / "receipts/redis.json", result)
             arguments = cli.parser().parse_args(
                 ["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"]

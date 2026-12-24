@@ -20,7 +20,6 @@ that leaves out a needed file fails the build, not the user.
 """
 
 import re
-import shutil
 import struct
 import zipfile
 from dataclasses import dataclass
@@ -127,6 +126,11 @@ RULES = {
             "lib/plugin/debug/**",
             "Debug builds of the plugins, which only mysqld-debug.exe loads; Oracle's ZIP does not "
             "ship that server, so every one of them imports a program the archive lacks.",
+        ),
+        drop(
+            "bin/*-debug.dll",
+            "Debug builds of Abseil and Protocol Buffers, for the same server: they import the debug "
+            "C++ runtime, which only Visual Studio installs.",
         ),
     ],
     "redis": [
@@ -260,6 +264,7 @@ SYSTEM_LIBRARIES = {
     "setupapi.dll",
     "shell32.dll",
     "shlwapi.dll",
+    "ucrtbase.dll",
     "user32.dll",
     "userenv.dll",
     "uxtheme.dll",
@@ -270,10 +275,10 @@ SYSTEM_LIBRARIES = {
     "ws2_32.dll",
     "wsock32.dll",
 }
-# The Visual C++ runtime. The vendor archives of PHP and PostgreSQL rely on
-# the Redistributable the user installs, as their vendors document; the
-# compiled archives carry it, which windows_source.verify_imports requires.
-RUNTIME_LIBRARY = re.compile(r"(?:vcruntime140|msvcp140|concrt140|vccorlib140|ucrtbase)\w*\.dll")
+# The Visual C++ runtime, which windows_runtime.py adds to an archive.
+RUNTIME_LIBRARY = re.compile(r"(?:vcruntime140|msvcp140|concrt140|vccorlib140)\w*\.dll")
+# The machine field of a PE image, by architecture.
+WINDOWS_MACHINES = {"x86_64": 0x8664, "arm64": 0xAA64}
 # Libraries a user installs for an optional module, which is loaded only when
 # used: Firebird's client for pdo_firebird, should it come back, and the Perl, Python and Tcl of
 # PostgreSQL's procedural languages.
@@ -330,35 +335,27 @@ def prune_tree(service, root):
     return removed
 
 
-def prune_zip(service, source, destination, prefix):
-    """Copy the ZIP `source` to `destination` without the members left out.
+def _pe_header(data):
+    """The offset of the PE signature of an image."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        raise ValueError("Not a PE image")
+    offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if len(data) < offset + 24 or data[offset : offset + 4] != b"PE\0\0":
+        raise ValueError("Not a PE image")
+    return offset
 
-    Every member lies below `prefix`, the package root. Members keep their
-    dates, attributes and compression; a folder entry left empty goes too.
-    Returns the relative paths left out.
-    """
-    prefix = PurePosixPath(prefix)
-    removed = []
-    with zipfile.ZipFile(source) as original:
-        members = []
-        for info in original.infolist():
-            relative = PurePosixPath(info.filename).relative_to(prefix).as_posix()
-            if not info.is_dir() and not kept(service, relative):
-                removed.append(relative)
-                continue
-            members.append(info)
-        files = [PurePosixPath(info.filename) for info in members if not info.is_dir()]
-        with zipfile.ZipFile(destination, "w") as pruned:
-            for info in members:
-                if info.is_dir():
-                    folder = PurePosixPath(info.filename)
-                    if not any(folder in file.parents for file in files):
-                        continue
-                    pruned.writestr(info, b"")
-                else:
-                    with original.open(info) as stream, pruned.open(info, "w") as output:
-                        shutil.copyfileobj(stream, output, 1 << 20)
-    return removed
+
+def pe_machine(data):
+    """The machine a PE image is built for."""
+    return struct.unpack_from("<H", data, _pe_header(data) + 4)[0]
+
+
+def linker_version(data):
+    """The version of the linker that wrote a PE image, which is the toolset's for MSVC."""
+    offset = _pe_header(data)
+    if len(data) < offset + 28:
+        return (0, 0)
+    return tuple(data[offset + 26 : offset + 28])
 
 
 def imported_libraries(data):
@@ -366,11 +363,7 @@ def imported_libraries(data):
 
     An image too short to hold an import directory imports nothing.
     """
-    if len(data) < 64 or data[:2] != b"MZ":
-        raise ValueError("Not a PE image")
-    offset = struct.unpack_from("<I", data, 0x3C)[0]
-    if len(data) < offset + 24 or data[offset : offset + 4] != b"PE\0\0":
-        raise ValueError("Not a PE image")
+    offset = _pe_header(data)
     sections = struct.unpack_from("<H", data, offset + 6)[0]
     optional_size = struct.unpack_from("<H", data, offset + 20)[0]
     optional = offset + 24
@@ -437,12 +430,31 @@ def unresolved_imports(service, images, shipped):
                 lower in shipped
                 or lower in SYSTEM_LIBRARIES
                 or lower.startswith(("api-ms-", "ext-ms-"))
-                or RUNTIME_LIBRARY.fullmatch(lower)
                 or (optional and optional.fullmatch(lower))
             ):
                 continue
             missing.setdefault(path, []).append(name)
     return missing
+
+
+def newer_than_runtime(images):
+    """The images whose toolset is newer than the Visual C++ runtime among them.
+
+    Microsoft supports a runtime at least as recent as the toolset of every
+    image that loads it, and no older one.
+    """
+    runtime = next(
+        (data for path, data in images.items() if PurePosixPath(path).name.lower() == "vcruntime140.dll"),
+        None,
+    )
+    if runtime is None:
+        return []
+    return sorted(
+        path
+        for path, data in images.items()
+        if linker_version(data) > linker_version(runtime)
+        and any(RUNTIME_LIBRARY.fullmatch(name.lower()) for name in imported_libraries(data))
+    )
 
 
 def check_zip(service, archive, prefix):
@@ -468,9 +480,15 @@ def check_zip(service, archive, prefix):
     unresolved = unresolved_imports(service, images, {PurePosixPath(path).name for path in relative})
     if unresolved:
         raise ValueError(f"Images import DLLs the archive does not ship: {unresolved}")
+    newer = newer_than_runtime(images)
+    if newer:
+        raise ValueError(
+            f"Images need a newer Visual C++ runtime than the archive carries: {', '.join(newer)}"
+        )
     return ["left-out-files-absent", "required-files-present", "PE-imports-resolved"]
 
 
 def digest_files():
-    """The files whose content decides what a Windows archive keeps, for the packager digests."""
-    return {"windows_files.py": Path(__file__)}
+    """The files whose content decides what a Windows archive holds, for the packager digests."""
+    folder = Path(__file__).parent
+    return {name: folder / name for name in ["windows_files.py", "windows_runtime.py"]}

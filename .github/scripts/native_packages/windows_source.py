@@ -25,7 +25,8 @@ from .download import Downloader
 from .homebrew import Unavailable
 from .planning import archive_name
 from .smoke import free_port, require
-from .windows_files import REQUIRED, check_zip, digest_files, prune_tree
+from .windows_files import REQUIRED, RUNTIME_LIBRARY, check_zip, digest_files, prune_tree
+from .windows_runtime import RUNTIME_VERSION, add_runtime
 
 REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
 
@@ -245,50 +246,6 @@ def port_licenses(tree, reviewed=PORT_LICENSES):
     return licenses
 
 
-# The C and C++ runtime DLLs Microsoft lets an application carry beside it, so
-# the archive runs where no Visual C++ Redistributable is installed.
-RUNTIME_PREFIXES = ("vcruntime", "msvcp", "concrt", "vccorlib")
-REDIST_ARCHITECTURES = {"arm64": "arm64"}
-
-
-def visual_studio():
-    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    result = subprocess.run(
-        [str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    installation = Path(result.stdout.strip())
-    if not installation.is_dir():
-        raise ValueError("vswhere names no Visual Studio installation")
-    return installation
-
-
-def copy_runtime(destination, arch):
-    """Copy the newest Visual C++ runtime of `arch` that Visual Studio redistributes into `destination`.
-
-    Returns the redistributable's version, which PROVENANCE.json records.
-    """
-    redist = visual_studio() / "VC/Redist/MSVC"
-    versions = sorted(
-        (path for path in redist.iterdir() if re.fullmatch(r"\d+(?:\.\d+)+", path.name)),
-        key=lambda path: [int(part) for part in path.name.split(".")],
-    )
-    for version in reversed(versions):
-        folders = sorted((version / REDIST_ARCHITECTURES[arch]).glob("Microsoft.VC*.CRT"))
-        if folders:
-            from runtime_packages.smoke import WINDOWS_MACHINES, portable_machine
-
-            # The Arm64 folder also holds x64 DLLs, such as vcruntime140_1.dll,
-            # for the x64 code of an Arm64EC process: they are left out.
-            for library in sorted(folders[-1].glob("*.dll")):
-                if portable_machine(library) == WINDOWS_MACHINES[arch]:
-                    shutil.copy2(library, destination / library.name)
-            return version.name
-    raise ValueError(f"Visual Studio redistributes no {arch} C runtime under {redist}")
-
-
 def imported_libraries(path):
     """The DLL names a PE image imports, read from its import directory."""
     data = path.read_bytes()
@@ -338,7 +295,7 @@ def verify_imports(root, evidence, system=None):
             lower = name.lower()
             if lower in shipped or lower.startswith(("api-ms-", "ext-ms-")):
                 continue
-            if not lower.startswith(RUNTIME_PREFIXES) and (system / name).is_file():
+            if not RUNTIME_LIBRARY.fullmatch(lower) and (system / name).is_file():
                 continue
             missing.setdefault(image.relative_to(root).as_posix(), []).append(name)
     write_json(evidence / "imports.json", {"images": len(images), "unresolved": missing})
@@ -458,7 +415,6 @@ def build_postgresql(package, work, cache):
         library.unlink()
     for library in sorted((libraries / "bin").glob("*.dll")):
         shutil.copy2(library, prefix / "bin" / library.name)
-    runtime = copy_runtime(prefix / "bin", package["arch"])
     notices = prefix / "licenses"
     notices.mkdir()
     shutil.copy2(source / "COPYRIGHT", notices / "postgresql.txt")
@@ -467,7 +423,7 @@ def build_postgresql(package, work, cache):
         if not copyright_file.is_file():
             raise ValueError(f"vcpkg installed no copyright file for {port}")
         shutil.copy2(copyright_file, notices / f"{port}.txt")
-    return prefix, licenses, runtime
+    return prefix, licenses
 
 
 # MariaDB bundles what it links on Windows: wolfSSL, zlib and PCRE2, which its
@@ -602,14 +558,7 @@ def build_mariadb(package, work, cache):
     notices = root / "licenses"
     notices.mkdir(exist_ok=True)
     shutil.copy2(source / "COPYING", notices / "mariadb.txt")
-    # CMake's InstallRequiredSystemLibraries puts a runtime in the package,
-    # with the x64 vcruntime140_1.dll among the Arm64 ones: it is replaced by
-    # the Arm64 images of the redistributable, as for every compiled service.
-    for library in (root / "bin").glob("*.dll"):
-        if library.name.lower().startswith(RUNTIME_PREFIXES):
-            library.unlink()
-    runtime = copy_runtime(root / "bin", package["arch"])
-    return root, {}, runtime
+    return root, {}
 
 
 BUILDERS = {"mariadb": build_mariadb, "postgresql": build_postgresql}
@@ -624,7 +573,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
     # MAX_PATH in the regression suite's output.
     work = Path(tempfile.mkdtemp(prefix="src-", dir=os.environ.get("RUNNER_TEMP")))
     try:
-        prefix, licenses, runtime = BUILDERS[package["service"]](package, work, cache)
+        prefix, licenses = BUILDERS[package["service"]](package, work, cache)
         write_json(
             prefix / "PROVENANCE.json",
             {
@@ -635,7 +584,7 @@ def build_windows_source(package, output, cache=".cache/sources"):
                 **({"libraries": {"vcpkg": VCPKG_RELEASE, "ports": licenses}} if licenses else {}),
                 "deps": package["deps"],
                 "packager": package["packager"],
-                "visual_c_runtime": runtime,
+                "visual_c_runtime": RUNTIME_VERSION,
                 "repository": REPOSITORY,
                 "modifications": "None to the source: compiled with MSVC for Windows Arm64.",
             },
@@ -644,6 +593,9 @@ def build_windows_source(package, output, cache=".cache/sources"):
         root.parent.mkdir()
         prefix.rename(root)
         prune_tree(package["service"], root)
+        # CMake's InstallRequiredSystemLibraries gives MariaDB the runtime of
+        # the runner, with an x64 DLL among the Arm64 ones: it is replaced too.
+        add_runtime(package["service"], root, package["arch"], Downloader(cache))
         staged = output / f"{package['id']}.zip"
         write_zip(root, root.parent, staged)
     except Exception:

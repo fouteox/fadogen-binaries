@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from native_packages.common import read_json, write_json
 from test_planning import package
-from test_storage import MemoryStore, catalogue_key, entry
+from test_storage import MemoryStore, built, catalogue_key, entry
 
 spec = importlib.util.spec_from_file_location("package_services", SCRIPTS / "package-services.py")
 cli = importlib.util.module_from_spec(spec)
@@ -60,6 +60,37 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(remote.get_counts[catalogue_key("linux-arm64")], 3)
         self.assertEqual(read_json(incomplete), {})
         self.assertFalse((self.directory / catalogue_key("linux-arm64")).exists())
+
+    def test_publication_uploads_the_archives_beside_their_receipts(self):
+        receipt = built(package(), self.directory / "receipts", "archive")
+        write_json(self.directory / "receipts/redis-8-darwin-arm64.json", receipt)
+        remote = MemoryStore({catalogue_key("darwin-arm64"): "{}", catalogue_key("linux-arm64"): "{}"})
+        with patch.object(cli, "store", return_value=remote):
+            self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
+        self.assertEqual(remote.objects[receipt["filename"]], "archive")
+        published = json.loads(remote.objects[catalogue_key("darwin-arm64")])
+        self.assertEqual(published["redis"]["8"]["filename"], receipt["filename"])
+
+    def test_an_archive_that_does_not_upload_keeps_the_published_entry_and_fails_the_run(self):
+        receipt = built(package(), self.directory / "receipts", "archive")
+        write_json(self.directory / "receipts/redis-8-darwin-arm64.json", receipt)
+        old = "redis-8.0.1-darwin-arm64.tar.gz"
+        before = {"redis": {"8": entry(old)}}
+        remote = MemoryStore(
+            {
+                catalogue_key("darwin-arm64"): json.dumps(before),
+                catalogue_key("linux-arm64"): "{}",
+                old: "archive",
+            }
+        )
+        remote.failed_upload = receipt["filename"]
+        with (
+            patch.object(cli, "store", return_value=remote),
+            self.assertRaisesRegex(RuntimeError, "not published: redis-8-darwin-arm64"),
+        ):
+            self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
+        self.assertEqual(json.loads(remote.objects[catalogue_key("darwin-arm64")]), before)
+        self.assertIn(old, remote.objects)
 
     def test_publication_requires_both_plan_and_receipts(self):
         for arguments in [["publish-metadata"], ["publish-metadata", "--plan", "plan.json"]]:

@@ -9,8 +9,8 @@ on:
       - '.github/scripts/native_packages/**'
       - '.github/scripts/runtime_packages/sources.py'
       - '.github/scripts/package-services.py'
-      - '.github/scripts/services-windows-downloader.sh'
       - '.github/config/services.json'
+      - '.github/config/windows-vendors.json'
       - '.github/workflows/build-services.yml'
       - '.github/actions/setup-uv/**'
       - '.python-version'
@@ -21,8 +21,8 @@ on:
       - '.github/scripts/native_packages/**'
       - '.github/scripts/runtime_packages/sources.py'
       - '.github/scripts/package-services.py'
-      - '.github/scripts/services-windows-downloader.sh'
       - '.github/config/services.json'
+      - '.github/config/windows-vendors.json'
       - '.github/workflows/build-services.yml'
       - '.github/actions/setup-uv/**'
       - '.python-version'
@@ -44,8 +44,9 @@ permissions:
   contents: read
 
 # Production runs serialize planning, archive uploads and metadata merging.
-# A PR has its own group and never receives publishing credentials; a new
-# commit on the PR cancels the run it supersedes.
+# A PR has its own group; a new commit on the PR cancels the run it supersedes.
+# Only the publication job holds the credentials of the bucket: it runs no
+# upstream code. The others read the catalogues as the application does.
 concurrency:
   group: services-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -67,21 +68,12 @@ jobs:
         run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - name: Read published metadata
         if: steps.mode.outputs.publish == 'true'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: uv run --locked --no-dev python .github/scripts/package-services.py fetch-metadata --metadata metadata
       - name: Freeze upstream inputs
         id: plan
         env:
-          # The Redis for Windows release listing goes through the GitHub API.
-          GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force_rebuild }}
           FILTER_OS: ${{ inputs.filter_os }}
-          EVENT: ${{ github.event_name }}
           # A real signer enters the fingerprint of every Windows package, so
           # choosing one rebuilds and signs each once. Pull requests never sign.
           WINDOWS_SIGNING: ${{ steps.mode.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
@@ -94,9 +86,6 @@ jobs:
             read -r -a services <<< "$FORCE"
             args+=(--force "${services[@]}")
           fi
-          # A vendor archive is a repackage with a structural gate only: a PR
-          # qualifies the Homebrew and source engines, which run what they build.
-          [[ "$EVENT" != pull_request ]] || args+=(--native-only)
           uv run --locked --no-dev python .github/scripts/package-services.py plan "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -185,19 +174,15 @@ jobs:
       # by their publisher stay as they are, and a content already signed comes
       # from the cache under signatures/ in the bucket. The dry run, the default,
       # changes nothing and lists what would be signed.
-      # A real provider also needs this job to run in the protected environment
-      # that holds its secrets, added when the provider is implemented:
-      #   environment: ${{ needs.plan.outputs.publish == 'true' && matrix.os == 'windows' && 'windows-signing' || '' }}
+      # A real provider needs its secrets and the bucket, for the cache and its
+      # lease. Neither belongs in a job that runs upstream code: the step then
+      # moves to a job of its own, between this one and the publication, in the
+      # protected environment that holds them.
       - name: Sign the Windows images
         if: matrix.os == 'windows'
         env:
           PACKAGE_ID: ${{ matrix.id }}
           WINDOWS_SIGNING: ${{ needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNING || 'dry-run' }}
-          AWS_ACCESS_KEY_ID: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ACCESS_KEY_ID || '' }}
-          AWS_SECRET_ACCESS_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_SECRET_ACCESS_KEY || '' }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_BUCKET_NAME || '' }}
-          R2_ENDPOINT: ${{ needs.plan.outputs.publish == 'true' && secrets.R2_ENDPOINT || '' }}
         run: uv run --locked --no-dev python .github/scripts/package-services.py sign --plan package-plan.json --id "$PACKAGE_ID" --output dist
       - name: Make Linuxbrew unavailable on the disposable runner
         if: matrix.os == 'linux'
@@ -215,23 +200,17 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.verify.outputs.archive }}
-      - name: Publish this successful archive
-        if: needs.plan.outputs.publish == 'true'
-        env:
-          PACKAGE_ID: ${{ matrix.id }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: uv run --locked --no-dev python .github/scripts/package-services.py publish-archive --plan package-plan.json --id "$PACKAGE_ID" --output dist
-      - name: Record a published success for metadata merging
+      - name: Hand the verified archive to the publication
         if: needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-${{ github.run_attempt }}-${{ matrix.id }}
-          path: dist/${{ matrix.id }}.json
-          retention-days: 7
+          path: |
+            dist/${{ matrix.id }}.json
+            ${{ steps.verify.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -247,8 +226,9 @@ jobs:
         run: security delete-keychain "$SIGNING_KEYCHAIN"
 
   publish-metadata:
-    name: Publish current catalogue and remove obsolete archives
+    name: Publish archives and catalogue, remove obsolete archives
     runs-on: ubuntu-24.04
+    environment: publish
     needs: [plan, package]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
     # Mirrored sources are shared with the runtime catalogues: every job that
@@ -271,7 +251,7 @@ jobs:
           pattern: published-${{ github.run_attempt }}-*
           path: receipts
           merge-multiple: true
-      - name: Mirror sources, reconcile the published catalogue, then remove unreferenced objects
+      - name: Upload archives, mirror sources, reconcile the catalogue, then remove unreferenced objects
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

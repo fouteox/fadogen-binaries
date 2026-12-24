@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from native_packages.build import build, packager_digest
-from native_packages.common import digest, file_digest, read_json, write_json
+from native_packages.common import file_digest, read_json, write_json
 from native_packages.copyleft import HomebrewSources, fetch_bytes, vendor_sources
 from native_packages.homebrew import FormulaAPI, Retired, Unavailable
 from native_packages.lifecycle import IssueTracker, maintained, report_retired, retired
@@ -22,8 +22,16 @@ from native_packages.planning import (
 from native_packages.signing import available_store, run_signing
 from native_packages.signing import plan_fields as signing_fields
 from native_packages.smoke import verify
-from native_packages.storage import Store, preview_catalogue
-from native_packages.vendor import VendorSources, build_windows, verify_windows
+from native_packages.storage import Store, preview_catalogue, publish_archives, read_catalogues
+from native_packages.vendor import (
+    PINS,
+    build_windows,
+    pinned_source,
+    updated_pins,
+    vendor_source,
+    verify_windows,
+)
+from native_packages.vendor import packager_digest as vendor_packager_digest
 from native_packages.windows_source import (
     build_windows_source,
     source_release,
@@ -54,7 +62,7 @@ def vendor_licenses(config):
                 raise ValueError(f"No license declared for {service} on {target['os']}-{target['arch']}")
 
 
-def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
+def plan(args, *, pins=None, today=None, fetch=fetch_bytes, digest_of=None):
     config = read_json(CONFIG)
     vendor_licenses(config)
     today = today or datetime.now(UTC).date()
@@ -62,7 +70,7 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
     if args.api_directory:
         documents = {path.stem: read_json(path) for path in Path(args.api_directory).glob("*.json")}
     api = FormulaAPI(documents=documents)
-    sources = sources or VendorSources()
+    pins = read_json(PINS) if pins is None else pins
     homebrew_sources = HomebrewSources(api, fetch=fetch)
     digest_of = digest_of or (lambda url: SourceCache(args.source_cache).source(url)["sha256"])
     metadata = load_metadata(args.metadata)
@@ -97,8 +105,6 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                     # No vendor builds this major for the target, but its
                     # source supports it: compile it on the target itself.
                     package.update(engine="source", runner=compiled["runner"])
-                if args.native_only and package["engine"] == "vendor":
-                    continue
                 if package["engine"] == "vendor" and target.get("emulated"):
                     # No upstream builds the target: it serves the x64 archive, which
                     # Windows on Arm runs under emulation, and the catalogue says so.
@@ -125,20 +131,30 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                             package["components"], target["tags"]
                         )
                     else:
-                        # The vendor may publish after Homebrew: keep its newest
-                        # existing archive of the major until it catches up.
-                        previous = (
-                            metadata.get(f"{target['os']}-{target['arch']}", {})
-                            .get(service, {})
-                            .get(major, {})
-                            .get("latest")
-                        )
-                        source = sources.resolve(service, major, package["version"], previous)
+                        # The pin follows Homebrew by a reviewed change, once the vendor
+                        # publishes the version.
+                        source = pinned_source(service, major, pins)
                         if source["version"] != package["version"]:
                             lagging.append(
-                                {"id": identity(package), "homebrew": package["version"], **source}
+                                {
+                                    "id": identity(package),
+                                    "homebrew": package["version"],
+                                    "version": source["version"],
+                                    "url": source["url"],
+                                }
                             )
-                        package.update(version=source.pop("version"), source=source, components=[])
+                        package.update(
+                            version=source.pop("version"),
+                            source=source,
+                        )
+                        package["components"] = [
+                            {
+                                "name": service,
+                                "version": package["version"],
+                                "sha256": source["sha256"],
+                                "role": "source",
+                            }
+                        ]
                         package["corresponding_sources"] = vendor_sources(
                             service, package["version"], target["licenses"][service], formula, digest_of
                         )
@@ -150,16 +166,7 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
                     if package["engine"] == "homebrew"
                     else source_packager_digest()
                     if package["engine"] == "source"
-                    else digest(
-                        {
-                            str(path.name): file_digest(path)
-                            for path in [
-                                CONFIG.parent.parent / "scripts/services-windows-downloader.sh",
-                                CONFIG.parent.parent / "scripts/native_packages/vendor.py",
-                                CONFIG.parent.parent / "scripts/native_packages/windows_files.py",
-                            ]
-                        }
-                    )
+                    else vendor_packager_digest()
                 )
                 package.update(signing_fields(target["os"]))
                 package["deps"] = fingerprint(package)
@@ -219,6 +226,39 @@ def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
     )
 
 
+def update_vendors(args, *, documents=None, **options):
+    """Move the pins of the Windows vendor archives to the versions Homebrew serves."""
+    config = read_json(CONFIG)
+    api = FormulaAPI(documents=documents)
+    versions = {}
+    for target in config["targets"]:
+        if target["engine"] != "vendor":
+            continue
+        for service, majors in config["services"].items():
+            compiled = target.get("compiled", {}).get("services", {}).get(service, [])
+            for major in majors:
+                if service in target.get("exclude", []) or major in compiled:
+                    continue
+                try:
+                    versions[service, major] = api.resolve(service, major, majors)["versions"]["stable"]
+                except (Retired, Unavailable) as error:
+                    # The plan reports both.
+                    versions[service, major] = None
+                    print(f"{service}@{major} keeps its pin: {error}", file=sys.stderr)
+    before = read_json(args.pins)
+    options.setdefault("digest_of", lambda url: SourceCache(args.source_cache).source(url)["sha256"])
+    after = updated_pins(before, versions, **options)
+    write_json(args.pins, after)
+    for service, majors in after.items():
+        for major, pin in majors.items():
+            previous = before.get(service, {}).get(major)
+            if pin != previous:
+                print(
+                    f"- {service}@{major}: {previous['version'] if previous else 'new'} to {pin['version']}, "
+                    f"{vendor_source(service, pin['version'])[0]}, SHA-256 `{pin['sha256']}`"
+                )
+
+
 def selected_package(args):
     packages = read_json(args.plan)["packages"]
     matching = [package for package in packages if package["id"] == args.id]
@@ -236,7 +276,7 @@ def package_command(args):
     elif package["engine"] == "source":
         result = build_windows_source(package, args.output, args.cache)
     else:
-        result = build_windows(package, args.output)
+        result = build_windows(package, args.output, args.cache)
     write_json(Path(args.output) / (args.id + ".json"), result)
     print(json.dumps({key: result[key] for key in ["id", "filename", "sha256", "bytes"]}, indent=2))
 
@@ -297,11 +337,15 @@ def read_receipts(directory):
 
 
 def publish_metadata(args):
-    report = store().reconcile_metadata(read_json(CONFIG), read_json(args.plan), read_receipts(args.receipts))
+    plan, bucket = read_json(args.plan), store()
+    receipts, failed = publish_archives(bucket, plan["packages"], read_receipts(args.receipts), args.receipts)
+    report = bucket.reconcile_metadata(read_json(CONFIG), plan, receipts) | {"failed": failed}
     print(json.dumps(report, indent=2))
     if report["unmirrored"]:
         # Everything else is published: the packages listed keep their entries.
         raise RuntimeError(f"Sources not mirrored: {', '.join(sorted(report['unmirrored']))}")
+    if failed:
+        raise RuntimeError(f"Archives not published: {', '.join(sorted(failed))}")
 
 
 def store():
@@ -318,14 +362,9 @@ def report_retired_command(args):
 
 
 def fetch_metadata(args):
-    targets = [f"{target['os']}-{target['arch']}" for target in read_json(CONFIG)["targets"]]
-    store().fetch_metadata(targets, args.metadata)
-
-
-def publish_archive(args):
-    package = selected_package(args)
-    receipt = read_json(Path(args.output) / (args.id + ".json"))
-    store().publish_archive(package, receipt, Path(args.output) / receipt["filename"])
+    targets = read_json(CONFIG)["targets"]
+    names = [f"metadata-services-{target['os']}-{target['arch']}.json" for target in targets]
+    read_catalogues(names, args.metadata)
 
 
 def parser():
@@ -335,7 +374,6 @@ def parser():
     planning.add_argument("--output", default="package-plan.json")
     planning.add_argument("--metadata", default=".")
     planning.add_argument("--api-directory")
-    planning.add_argument("--native-only", action="store_true")
     planning.add_argument("--services", nargs="*")
     planning.add_argument("--majors", nargs="*")
     planning.add_argument("--os", choices=["darwin", "linux", "windows"])
@@ -345,6 +383,12 @@ def parser():
         "--source-cache", default=".cache/sources", help="Where vendor source releases are hashed"
     )
     planning.set_defaults(handler=plan)
+    vendors = commands.add_parser(
+        "update-vendors", help="Pin the version and checksum of each new Windows vendor archive"
+    )
+    vendors.add_argument("--pins", default=str(PINS))
+    vendors.add_argument("--source-cache", default=".cache/sources")
+    vendors.set_defaults(handler=update_vendors)
     packaging = commands.add_parser("build")
     packaging.add_argument("--plan", required=True)
     packaging.add_argument("--id", required=True)
@@ -375,12 +419,9 @@ def parser():
     fetch = commands.add_parser("fetch-metadata")
     fetch.add_argument("--metadata", default="metadata")
     fetch.set_defaults(handler=fetch_metadata)
-    upload = commands.add_parser("publish-archive")
-    upload.add_argument("--plan", required=True)
-    upload.add_argument("--id", required=True)
-    upload.add_argument("--output", default="dist")
-    upload.set_defaults(handler=publish_archive)
-    publish = commands.add_parser("publish-metadata")
+    publish = commands.add_parser(
+        "publish-metadata", help="Upload the archives of a run beside their receipts, then its catalogues"
+    )
     publish.add_argument("--plan", required=True)
     publish.add_argument("--receipts", required=True)
     publish.set_defaults(handler=publish_metadata)

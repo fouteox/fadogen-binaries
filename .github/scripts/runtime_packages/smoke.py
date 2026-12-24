@@ -22,8 +22,7 @@ from urllib.request import Request, urlopen
 from native_packages.common import file_digest, write_json
 from native_packages.planning import validate_receipt
 from native_packages.smoke import free_port, process_command, require, verify_linux_libraries
-
-WINDOWS_MACHINES = {"x86_64": 0x8664, "arm64": 0xAA64}
+from native_packages.windows_files import WINDOWS_MACHINES
 
 
 def portable_machine(path):
