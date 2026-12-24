@@ -45,7 +45,7 @@ def toolchain(tree):
         path = tree / name
         if not path.is_file():
             continue
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         if name == "rust-toolchain" and "[toolchain]" not in text:
             channel = text.strip()
         else:
@@ -63,16 +63,16 @@ def narrow_members(manifest, members):
     its release build checks out separately. Cargo keeps every version the lock pins
     for the crates that remain, and the lock check after resolution proves it.
     """
-    text = manifest.read_text()
+    text = manifest.read_text(encoding="utf-8")
     pattern = re.compile(r"^members\s*=\s*\[[^\]]*\]", re.MULTILINE)
     if len(pattern.findall(text)) != 1:
         raise ValueError(f"No single workspace member list in {manifest}")
-    manifest.write_text(pattern.sub("members = " + json.dumps(members), text))
+    manifest.write_text(pattern.sub("members = " + json.dumps(members), text), encoding="utf-8")
 
 
 def configuration(accepted):
     """The cargo-about configuration with `accepted` licenses added to the shared list."""
-    text = CONFIG.read_text()
+    text = CONFIG.read_text(encoding="utf-8")
     shared = tomllib.loads(text)["accepted"]
     merged = [*shared, *[name for name in accepted if name not in shared]]
     pattern = re.compile(r"^accepted\s*=\s*\[[^\]]*\]", re.MULTILINE)
@@ -202,11 +202,11 @@ def generate(source, crates, os_name, arch, title, destination):
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
         tree = extract(source, temporary / "source")
-        lock = locked_packages((tree / "Cargo.lock").read_text())
+        lock = locked_packages((tree / "Cargo.lock").read_text(encoding="utf-8"))
         if crates.get("members"):
             narrow_members(tree / "Cargo.toml", crates["members"])
         config = temporary / "about.toml"
-        config.write_text(configuration(crates.get("licenses", [])))
+        config.write_text(configuration(crates.get("licenses", [])), encoding="utf-8")
         report = temporary / "report.json"
         environment = dict(os.environ)
         if channel := toolchain(tree):
@@ -235,8 +235,8 @@ def generate(source, crates, os_name, arch, title, destination):
         # cargo reads the tree's own configuration, the unstable flags its release
         # build relies on included, as it does in that build.
         subprocess.run(command, cwd=tree, env=environment, check=True)
-        document = json.loads(report.read_text())
+        document = json.loads(report.read_text(encoding="utf-8"))
         checked(document, lock, tree)
         if missing := unmirrored_copyleft(document, crates.get("mirrored", [])):
             raise ValueError(f"Copyleft crates without a mirrored source: {', '.join(missing)}")
-        destination.write_text(render(document, title, target))
+        destination.write_text(render(document, title, target), encoding="utf-8")

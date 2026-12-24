@@ -202,7 +202,7 @@ def library_notice(harness):
     """Typesense carries the notice of the libraries it links and of the third-party files of its tree."""
     notice = harness.root / "THIRD_PARTY.md"
     require(notice.is_file(), "Typesense has no notice of the libraries it links")
-    text = notice.read_text()
+    text = notice.read_text(encoding="utf-8")
     require("\n- License: " in text and "````text\n" in text, "The library notice lists no library")
     require("\n# Third-party files in " in text, "The notice names no third-party file of the tree")
 
@@ -211,7 +211,7 @@ def crate_notice(harness):
     """A Rust runtime carries the notice of the crates it links, each license with its crates."""
     notice = harness.root / "THIRD_PARTY.md"
     require(notice.is_file(), "The runtime has no notice of the crates it links")
-    text = notice.read_text()
+    text = notice.read_text(encoding="utf-8")
     require("\nUsed by:\n\n- " in text and "````text\n" in text, "The crate notice lists no crate")
 
 
