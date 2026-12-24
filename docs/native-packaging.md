@@ -39,7 +39,6 @@ asks of the server; each rule says why. In short:
   the wxWidgets libraries only StackBuilder loads, the test programs of
   PostgreSQL's own build, the documentation sources, headers, `pgxs` and the
   import and static libraries.
-- Redis keeps `redis-server.exe` and `redis-cli.exe`.
 - PHP leaves out `phpdbg`, `php-win.exe`, `deplister.exe`, the two extensions of
   PHP's own test suite, and the Firebird, Oracle, SNMP and COM extensions, which
   neither the `modules` field nor the application's `php.ini` lists; FrankenPHP also every
@@ -57,6 +56,18 @@ and FrankenPHP alike, so none depends on a Redistributable the user would instal
 The DLLs come from one package Microsoft publishes for Visual Studio, pinned by URL
 and SHA-256. A runtime serves the images of its own toolset and of earlier ones:
 the check below refuses an image linked by a later toolset, and the pin then moves.
+
+Redis is compiled with MSYS2 instead (`native_packages/msys2.py`), and its archive
+carries `msys-2.0.dll`, not the Visual C++ runtime.
+`.github/config/msys2.json` pins every package of that toolchain by version and
+SHA-256, with the source of the runtime. The build unpacks them into a directory of
+its own and uses nothing of the MSYS2 the runner image installs. The pins enter the
+fingerprint of the archive. They move when a maintainer runs the command below and
+commits the result, for a security fix of the runtime for instance:
+
+```sh
+uv run --locked python .github/scripts/package-services.py update-msys2
+```
 
 Every archive is checked after it is written: it must hold no file a rule leaves
 out, every file `REQUIRED` names, and no image importing a DLL that neither the
@@ -215,9 +226,9 @@ For a copyleft Homebrew bottle, the plan names:
 
 Any of them without a checksum fails the package, reported as unavailable, rather
 than mirroring unverified bytes. Windows MariaDB and MySQL name the vendor's source
-release of the archive's version. The Redis port for Windows publishes binaries
-without its Windows changes or build scripts, so its mirrored source is the upstream
-Redis release of the same version, which lacks those changes. A source URL Homebrew
+release of the archive's version. Windows Redis names the release it is compiled
+from, unmodified, and the source package of the MSYS2 runtime it ships, which is
+under the LGPL. A source URL Homebrew
 publishes for the same version keeps Homebrew's checksum; any other is hashed at plan
 time. Libraries a vendor bundles inside its archive, such as those of EnterpriseDB's
 PostgreSQL build, are not examined.

@@ -1188,18 +1188,5 @@
   "lib/utf8_and_sjis2004.dll": ["VCRUNTIME140.dll", "postgres.exe"],
   "lib/utf8_and_uhc.dll": ["VCRUNTIME140.dll", "postgres.exe"],
   "lib/utf8_and_win.dll": ["VCRUNTIME140.dll", "postgres.exe"]
- },
- "redis-8.12.0-windows-x86_64": {
-  "LICENSE": null,
-  "README.md": null,
-  "RELEASENOTES": null,
-  "SECURITY.md": null,
-  "install_redis.cmd": null,
-  "redis-benchmark.exe": [],
-  "redis-check-aof.exe": ["PSAPI.DLL", "SHLWAPI.dll", "dbghelp.dll"],
-  "redis-check-rdb.exe": ["PSAPI.DLL", "SHLWAPI.dll", "dbghelp.dll"],
-  "redis-cli.exe": [],
-  "redis-server.exe": ["PSAPI.DLL", "SHLWAPI.dll", "dbghelp.dll"],
-  "redis.conf": null
  }
 }

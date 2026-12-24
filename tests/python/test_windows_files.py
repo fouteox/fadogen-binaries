@@ -198,11 +198,6 @@ class PublishedLayoutTests(unittest.TestCase):
                 self.assertNotIn("bin/mysqld-debug.exe", published)
                 self.assertEqual(set(published) - set(files), set(debug))
 
-    def test_redis_keeps_its_server_and_client(self):
-        self.assertEqual(
-            self.executables("redis-8.12.0-windows-x86_64"), ["redis-cli.exe", "redis-server.exe"]
-        )
-
 
 class ImportTests(unittest.TestCase):
     def test_imports_are_read_from_the_import_directory(self):
@@ -229,14 +224,14 @@ class PruneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path in [
-                "bin/redis-server.exe",
-                "redis-benchmark.exe",
-                "redis-server.exe",
+                "deep/deplister.exe",
+                "deplister.exe",
+                "php-cli.exe",
                 "doc/x/notes.txt",
             ]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(path)
-            self.assertEqual(prune_tree("redis", root), ["redis-benchmark.exe"])
+            self.assertEqual(prune_tree("php", root), ["deplister.exe"])
             self.assertTrue((root / "doc/x/notes.txt").is_file())
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -250,17 +245,17 @@ class PruneTests(unittest.TestCase):
 
 class CheckTests(unittest.TestCase):
     def archive(self, directory, members):
-        archive = Path(directory) / "redis.zip"
+        archive = Path(directory) / "mysql.zip"
         with zipfile.ZipFile(archive, "w") as output:
             for name, content in members.items():
-                output.writestr(f"redis-8/{name}", content)
+                output.writestr(f"mysql-8/{name}", content)
         return archive
 
     def test_a_complete_archive_passes(self):
         with tempfile.TemporaryDirectory() as directory:
-            archive = self.archive(directory, {"redis-server.exe": pe_image(), "redis-cli.exe": pe_image()})
+            archive = self.archive(directory, {"bin/mysqld.exe": pe_image(), "bin/mysql.exe": pe_image()})
             self.assertEqual(
-                check_zip("redis", archive, "redis-8"),
+                check_zip("mysql", archive, "mysql-8"),
                 ["left-out-files-absent", "required-files-present", "PE-imports-resolved"],
             )
 
@@ -268,15 +263,15 @@ class CheckTests(unittest.TestCase):
         server, client = pe_image(), pe_image()
         for members, message in [
             (
-                {"redis-server.exe": server, "redis-cli.exe": client, "redis-benchmark.exe": server},
-                "benchmark",
+                {"bin/mysqld.exe": server, "bin/mysql.exe": client, "bin/abseil_dll-debug.dll": server},
+                "abseil_dll-debug.dll",
             ),
-            ({"redis-server.exe": server}, "lacks redis-cli.exe"),
-            ({"redis-server.exe": pe_image(["msys-2.0.dll"]), "redis-cli.exe": client}, "msys-2.0.dll"),
+            ({"bin/mysqld.exe": server}, "lacks bin/mysql.exe"),
+            ({"bin/mysqld.exe": pe_image(["abseil_dll.dll"]), "bin/mysql.exe": client}, "abseil_dll.dll"),
         ]:
             with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
                 with self.assertRaisesRegex(ValueError, message):
-                    check_zip("redis", self.archive(directory, members), "redis-8")
+                    check_zip("mysql", self.archive(directory, members), "mysql-8")
 
 
 class DigestTests(unittest.TestCase):
@@ -424,21 +419,17 @@ class VendorRepackagingTests(unittest.TestCase):
         _, _, files = self.repackage("postgresql", "19.0", members)
         self.assertEqual(files, sorted(KEPT))
 
-    def test_mariadb_and_redis_keep_what_the_application_runs(self):
-        for service, version, extra, left_out in [
-            (
-                "mariadb",
-                "12.3.3",
-                ["share/english/errmsg.sys", "lib/plugin/dialog.dll"],
-                ["include/mysql/mysql.h", "bin/mysql.exe", "lib/plugin/ha_spider.dll", "share/Mongo3.jar"],
-            ),
-            ("redis", "8.10.3", ["redis.conf", "README.md"], ["redis-benchmark.exe", "redis-check-aof.exe"]),
-        ]:
-            with self.subTest(service=service):
-                kept_members = sorted([*REQUIRED[service], *extra])
-                package, archive, files = self.repackage(service, version, [*kept_members, *left_out])
-                self.assertEqual(files, kept_members)
-                self.assertTrue(verify_windows(package, archive)["pass"])
+    def test_mariadb_keeps_what_the_application_runs(self):
+        kept_members = sorted([*REQUIRED["mariadb"], "share/english/errmsg.sys", "lib/plugin/dialog.dll"])
+        left_out = [
+            "include/mysql/mysql.h",
+            "bin/mysql.exe",
+            "lib/plugin/ha_spider.dll",
+            "share/Mongo3.jar",
+        ]
+        package, archive, files = self.repackage("mariadb", "12.3.3", [*kept_members, *left_out])
+        self.assertEqual(files, kept_members)
+        self.assertTrue(verify_windows(package, archive)["pass"])
 
     def test_mysql_keeps_every_vendor_file_but_its_debug_plugins(self):
         members = sorted([*REQUIRED["mysql"], "docs/INFO_SRC", "include/mysql.h", "bin/mysqlpump.exe"])
