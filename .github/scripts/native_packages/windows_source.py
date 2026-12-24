@@ -625,6 +625,25 @@ REDIS_NOTICES = {
 }
 
 
+# Two tests of idempotent XADD let a mapping of 2 seconds expire during 3. The
+# server looks for expired ones every ten turns of its timer, 100 ms each and a
+# little more: the mapping can still be there. The other tests of that expiry
+# leave it 1.5 seconds.
+REDIS_EXPIRY_TESTS = "tests/unit/type/stream.tcl"
+REDIS_EXPIRY_WAIT = ("        after 3000\n", "        after 3500\n")
+
+
+def widen_expiry_wait(source):
+    """Leave the server the time to expire what two tests of its suite wait for."""
+    tests = source / REDIS_EXPIRY_TESTS
+    # Bytes: the suite holds strings that are no UTF-8, and keeps its line endings.
+    content = tests.read_bytes()
+    before, after = (wait.encode() for wait in REDIS_EXPIRY_WAIT)
+    if content.count(before) != 2:
+        raise ValueError(f"{REDIS_EXPIRY_TESTS} changed: check whether its two waits of 3 seconds remain")
+    tests.write_bytes(content.replace(before, after))
+
+
 def build_redis(package, work, cache):
     """Compile and test Redis with the pinned MSYS2 toolchain, then gather what the archive ships."""
     downloader = Downloader(cache)
@@ -639,6 +658,7 @@ def build_redis(package, work, cache):
     # ps lacks. procps-ng, installed under another name for that reason, has it.
     programs = toolchain.root / "usr/bin"
     shutil.copy2(programs / "procps.exe", programs / "ps.exe")
+    widen_expiry_wait(source)
     suites = [argument for suite in REDIS_SUITES for argument in ("--single", suite)]
     try:
         # One suite at a time: several of them measure how long the server takes,

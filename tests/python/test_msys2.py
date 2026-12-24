@@ -175,6 +175,8 @@ class FakeToolchain:
 
 
 class RedisBuildTests(unittest.TestCase):
+    expiry_tests = "test one {\n        after 3000\n}\ntest two {\n        after 3000\n}\n"
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -185,7 +187,11 @@ class RedisBuildTests(unittest.TestCase):
                 "/* linenoise.c\n * ---\n *\n * Copyright (c) Someone\n *\n * Terms.\n *\n * ---\n */\n"
             )
             files = dict.fromkeys(windows_source.REDIS_NOTICES.values(), "notice")
-            files |= {"src/server.c": "int main;", "deps/linenoise/linenoise.c": linenoise}
+            files |= {
+                "src/server.c": "int main;",
+                "deps/linenoise/linenoise.c": linenoise,
+                windows_source.REDIS_EXPIRY_TESTS: self.expiry_tests,
+            }
             for name, content in files.items():
                 member = tarfile.TarInfo(f"redis-8.12.2/{name}")
                 member.size = len(content)
@@ -220,6 +226,13 @@ class RedisBuildTests(unittest.TestCase):
             {*windows_source.REDIS_NOTICES, "linenoise.txt", "msys2-runtime.txt"},
         )
         self.assertEqual((root / "licenses/linenoise.txt").read_text(), "Copyright (c) Someone\n\nTerms.\n\n")
+
+    def test_the_suite_waits_long_enough_for_an_expiry(self):
+        self.build()
+        [suite] = self.directory.glob(f"work/source/**/{windows_source.REDIS_EXPIRY_TESTS}")
+        self.assertEqual(suite.read_text(), self.expiry_tests.replace("3000", "3500"))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            windows_source.widen_expiry_wait(suite.parents[3])
 
     def test_a_failed_test_suite_fails_the_build_and_leaves_the_logs_of_its_servers(self):
         with self.assertRaisesRegex(RuntimeError, "sh failed"):

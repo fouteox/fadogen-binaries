@@ -10,7 +10,7 @@ from native_packages.common import read_json, write_json
 from native_packages.homebrew import FormulaAPI
 from native_packages.planning import identity
 from native_packages.signing import available_store, run_signing
-from native_packages.storage import Store, publish_archives, read_catalogues
+from native_packages.storage import Store, publish_archives, published, read_catalogues
 from runtime_packages.build import build
 from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
 from runtime_packages.php import (
@@ -175,13 +175,13 @@ def main():
     inputs = directory / "inputs" / f"{args.id}.json"
     if args.command == "prepare":
         if package["engine"] == "spc":
-            published = previous_record(package, document["catalogues"]).get("sources")
+            previous = previous_record(package, document["catalogues"]).get("sources")
             # A source whose site stays down can also come from the other compiled
             # service on the same branch and target, which links the same libraries:
             # a FrankenPHP never published has no record of its own.
             other = next(iter(COMPILED - {package["service"]}))
             sibling = previous_record(package | {"service": other}, document["catalogues"]).get("sources")
-            prepared = prepare(package, args.workspace, args.cache, published, sibling)
+            prepared = prepare(package, args.workspace, args.cache, previous, sibling)
             write_json(inputs, prepared)
             changed = selected_packages([prepared], document["catalogues"], force=document["force"])
             output("should-build", str(bool(changed)).lower())
