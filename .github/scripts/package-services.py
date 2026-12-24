@@ -8,6 +8,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from native_packages import msys2
 from native_packages.build import build, packager_digest
 from native_packages.common import file_digest, read_json, write_json
 from native_packages.copyleft import HomebrewSources, fetch_bytes, vendor_sources
@@ -34,6 +35,7 @@ from native_packages.vendor import (
 from native_packages.vendor import packager_digest as vendor_packager_digest
 from native_packages.windows_source import (
     build_windows_source,
+    corresponding_sources,
     source_release,
     verify_windows_source,
 )
@@ -100,13 +102,15 @@ def plan(args, *, pins=None, today=None, fetch=fetch_bytes, digest_of=None):
                 if service in target.get("exclude", []):
                     continue
                 package = {key: target[key] for key in ["os", "arch", "runner", "engine"]}
-                compiled = target.get("compiled", {})
-                if major in compiled.get("services", {}).get(service, []):
+                origin = target
+                compiled = target.get("compiled", {}).get(service, {})
+                if major in compiled.get("majors", []):
                     # No vendor builds this major for the target, but its
-                    # source supports it: compile it on the target itself.
+                    # source supports it: compile it.
+                    origin = compiled
                     package.update(engine="source", runner=compiled["runner"])
-                if package["engine"] == "vendor" and target.get("emulated"):
-                    # No upstream builds the target: it serves the x64 archive, which
+                if origin.get("emulated"):
+                    # Nothing builds the target: it serves an x64 archive, which
                     # Windows on Arm runs under emulation, and the catalogue says so.
                     package["emulated"] = True
                 package.update(
@@ -122,7 +126,7 @@ def plan(args, *, pins=None, today=None, fetch=fetch_bytes, digest_of=None):
                             source=source,
                             components=source_components(service, package["version"], source, target["arch"]),
                         )
-                        package["corresponding_sources"] = vendor_sources(
+                        package["corresponding_sources"] = corresponding_sources(
                             service, package["version"], target["licenses"][service], formula, digest_of
                         )
                     elif target["engine"] == "homebrew":
@@ -235,7 +239,7 @@ def update_vendors(args, *, documents=None, **options):
         if target["engine"] != "vendor":
             continue
         for service, majors in config["services"].items():
-            compiled = target.get("compiled", {}).get("services", {}).get(service, [])
+            compiled = target.get("compiled", {}).get(service, {}).get("majors", [])
             for major in majors:
                 if service in target.get("exclude", []) or major in compiled:
                     continue
@@ -257,6 +261,11 @@ def update_vendors(args, *, documents=None, **options):
                     f"- {service}@{major}: {previous['version'] if previous else 'new'} to {pin['version']}, "
                     f"{vendor_source(service, pin['version'])[0]}, SHA-256 `{pin['sha256']}`"
                 )
+
+
+def update_msys2(args):
+    """Move the pins of the MSYS2 toolchain to the packages MSYS2 serves."""
+    write_json(args.pins, msys2.updated_pins(fetch_bytes))
 
 
 def selected_package(args):
@@ -389,6 +398,11 @@ def parser():
     vendors.add_argument("--pins", default=str(PINS))
     vendors.add_argument("--source-cache", default=".cache/sources")
     vendors.set_defaults(handler=update_vendors)
+    toolchain = commands.add_parser(
+        "update-msys2", help="Pin the MSYS2 toolchain that compiles Redis, and the source of its runtime"
+    )
+    toolchain.add_argument("--pins", default=str(msys2.PINS))
+    toolchain.set_defaults(handler=update_msys2)
     packaging = commands.add_parser("build")
     packaging.add_argument("--plan", required=True)
     packaging.add_argument("--id", required=True)

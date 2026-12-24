@@ -133,11 +133,6 @@ RULES = {
             "C++ runtime, which only Visual Studio installs.",
         ),
     ],
-    "redis": [
-        drop("redis-benchmark.exe", "A load generator Fadogen never runs."),
-        drop("redis-check-aof.exe", "An offline repair tool Fadogen never runs."),
-        drop("redis-check-rdb.exe", "An offline repair tool Fadogen never runs."),
-    ],
     "php": [
         drop("deplister.exe", "Lists the DLLs a program imports, a debugging aid."),
         drop("phpdbg.exe", "PHP's interactive debugger SAPI; Xdebug serves debugging."),
@@ -219,7 +214,7 @@ REQUIRED = {
         f"bin/{name}.exe"
         for name in ["postgres", "initdb", "psql", "pg_ctl", "pg_dump", "pg_restore", "pg_isready"]
     ],
-    "redis": ["redis-server.exe", "redis-cli.exe"],
+    "redis": ["redis-server.exe", "redis-cli.exe", "msys-2.0.dll"],
     "php": ["php-cli.exe", "php-cgi.exe"],
     "frankenphp": ["frankenphp.exe", "php8ts.dll", "pthreadVC3.dll"],
 }

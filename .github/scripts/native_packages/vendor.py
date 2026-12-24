@@ -40,11 +40,6 @@ def vendor_source(service, version):
             f"https://get.enterprisedb.com/postgresql/postgresql-{version}-1-windows-x64-binaries.zip",
             "pgsql",
         )
-    if service == "redis":
-        return (
-            f"https://github.com/zkteco-home/redis-windows/archive/refs/tags/{version}.zip",
-            f"redis-windows-{version}",
-        )
     raise Unavailable(f"No Windows distribution configured for: {service}")
 
 

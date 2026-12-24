@@ -29,8 +29,6 @@ FORGE_ARCHIVE = re.compile(r"/[^/]+/([^/]+)/archive/(?:refs/(?:tags|heads)/)?(.+
 VENDOR_SOURCES = {
     "mariadb": "https://archive.mariadb.org/mariadb-{version}/source/mariadb-{version}.tar.gz",
     "mysql": "https://cdn.mysql.com/Downloads/MySQL-{series}/mysql-{version}.tar.gz",
-    # The Windows port publishes binaries only: its source is the upstream
-    # release of the same version.
     "redis": "https://download.redis.io/releases/redis-{version}.tar.gz",
 }
 # Every failure a single upstream download can end with.
@@ -233,7 +231,7 @@ class HomebrewSources:
 
 
 def vendor_sources(service, version, license, formula, digest_of):
-    """The upstream source release a vendor built its archive from.
+    """The upstream source release a Windows archive is built from.
 
     A URL Homebrew publishes for the same version keeps Homebrew's checksum;
     `digest_of` hashes any other at plan time.
@@ -241,7 +239,7 @@ def vendor_sources(service, version, license, formula, digest_of):
     if not copyleft(license, service):
         return []
     if service not in VENDOR_SOURCES:
-        raise ValueError(f"No source release configured for the {service} vendor archive")
+        raise ValueError(f"No source release configured for the {service} archive")
     series = ".".join(version.split(".")[:2])
     url = VENDOR_SOURCES[service].format(version=version, series=series)
     stable = formula.get("urls", {}).get("stable", {})
