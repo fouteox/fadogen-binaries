@@ -1,0 +1,65 @@
+name: Probe Redis for Windows
+on:
+  push:
+    branches: [claude/project-thread-ixok5w]
+    paths: ['.github/workflows/probe-redis.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Compile
+        shell: cmd
+        env:
+          MSYSTEM: MSYS
+          CHERE_INVOKING: 1
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "set -ex; pacman -Q | grep -E '^(msys2-runtime|gcc|make|binutils|tcl|pacman|bash) ' || true; pacman --noconfirm -Sy; pacman --noconfirm --needed -S gcc make pkgconf tcl; pacman -Q msys2-runtime gcc make binutils tcl; curl -fsSLO https://download.redis.io/releases/redis-8.12.2.tar.gz; echo '4e8d8d5d9922eff2357a1c091bf1dc88438c3cded5dd1a826b38d0a8dd667c00  redis-8.12.2.tar.gz' | sha256sum -c; tar xzf redis-8.12.2.tar.gz; cd redis-8.12.2; make -j4 MALLOC=libc CFLAGS='-D_GNU_SOURCE' > make.log 2>&1 || { tail -80 make.log; exit 1; }; tail -5 make.log; ldd src/redis-server.exe; ls -l src/*.exe"
+      - name: Test suite
+        continue-on-error: true
+        shell: cmd
+        env:
+          MSYSTEM: MSYS
+          CHERE_INVOKING: 1
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "cd redis-8.12.2; for t in unit/type/string unit/type/list unit/type/hash unit/expire unit/aofrw unit/scripting integration/rdb integration/aof unit/pubsub unit/multi unit/type/stream; do timeout 600 ./runtest --single $t --clients 4 --timeout 300 2>&1 | grep -vE '^\[(ok|ready|testing)\]' | tail -25; done"
+      - name: Run it as the application does
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\Fadogen app\redis"; $data = "$env:RUNNER_TEMP\Fadogen data\é"
+          New-Item -ItemType Directory -Force $d, $data | Out-Null
+          Copy-Item redis-8.12.2\src\redis-server.exe, redis-8.12.2\src\redis-cli.exe, C:\msys64\usr\bin\msys-2.0.dll $d
+          foreach ($x in 'msys-gcc_s-seh-1.dll','msys-stdc++-6.dll') { if (Test-Path "C:\msys64\usr\bin\$x") { Write-Host "present $x" } }
+          $env:PATH = "$env:SystemRoot\System32"
+          $p = Start-Process "$d\redis-server.exe" -ArgumentList '--port','6399','--dir',"`"$data`"",'--appendonly','yes','--save','"60 1"' -PassThru -NoNewWindow -RedirectStandardOutput out.log -RedirectStandardError err.log
+          Start-Sleep 3
+          $cli = "$d\redis-cli.exe"
+          & $cli -p 6399 ping
+          & $cli -p 6399 set k v
+          & $cli -p 6399 debug populate 200000
+          & $cli -p 6399 eval "for i=1,200000 do redis.call('set','key'..i,string.rep('x',100)) end return 1" 0
+          & $cli -p 6399 bgsave; Start-Sleep 5
+          & $cli -p 6399 info persistence
+          & $cli -p 6399 bgrewriteaof; Start-Sleep 5
+          & $cli -p 6399 info persistence | Select-String 'last_bgrewrite|rdb_last'
+          & "$d\redis-cli.exe" -p 6399 config get dir
+          Measure-Command { & $cli -p 6399 shutdown } | Select-Object TotalSeconds
+          Start-Sleep 2; "exited: $($p.HasExited)"
+          Get-ChildItem -Recurse $data | Select-Object FullName, Length | Format-Table -AutoSize -Wrap
+          Get-Content out.log, err.log
+      - name: Benchmark against the current port
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          curl.exe -fsSLo old.zip https://github.com/zkteco-home/redis-windows/archive/refs/tags/8.12.0.zip
+          Expand-Archive old.zip old
+          $bench = "$PWD\redis-8.12.2\src\redis-benchmark.exe"
+          $env:PATH = "C:\msys64\usr\bin;$env:PATH"
+          $new = Start-Process redis-8.12.2\src\redis-server.exe -ArgumentList '--port','6401','--save','""' -PassThru -NoNewWindow
+          $oldexe = (Get-ChildItem -Recurse old -Filter redis-server.exe)[0].FullName
+          $old = Start-Process $oldexe -ArgumentList '--port','6402','--save','""' -PassThru -NoNewWindow
+          Start-Sleep 3
+          foreach ($port in 6401,6402) { "port $port"; & $bench -p $port -n 50000 -q -t ping_mbulk,set,get,incr,lpush,mset }
+          Stop-Process $new.Id, $old.Id
