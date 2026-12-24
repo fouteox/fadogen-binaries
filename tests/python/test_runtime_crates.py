@@ -75,8 +75,9 @@ def source_archive(files):
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for name, content in files.items():
             info = tarfile.TarInfo(f"vite-plus-1.10.0/{name}")
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content.encode()))
+            data = content.encode()
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
 
 
