@@ -16,7 +16,7 @@ jobs:
           MSYSTEM: MSYS
           CHERE_INVOKING: 1
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "set -ex; pacman -Q | grep -E '^(msys2-runtime|gcc|make|binutils|tcl|pacman|bash) ' || true; pacman --noconfirm -Sy; pacman --noconfirm --needed -S gcc make pkgconf tcl; pacman -Q msys2-runtime gcc make binutils tcl; curl -fsSLO https://download.redis.io/releases/redis-8.12.2.tar.gz; echo '4e8d8d5d9922eff2357a1c091bf1dc88438c3cded5dd1a826b38d0a8dd667c00  redis-8.12.2.tar.gz' | sha256sum -c; tar xzf redis-8.12.2.tar.gz; cd redis-8.12.2; make -j4 MALLOC=libc CFLAGS='-D_GNU_SOURCE' > make.log 2>&1 || { tail -80 make.log; exit 1; }; tail -5 make.log; ldd src/redis-server.exe; ls -l src/*.exe"
+          C:\msys64\usr\bin\bash.exe -lc "set -ex; pacman -Q | grep -E '^(msys2-runtime|gcc|make|binutils|tcl|pacman|bash) ' || true; pacman --noconfirm -Sy; pacman --noconfirm --needed -S gcc make pkgconf tcl; pacman -Q msys2-runtime gcc make binutils tcl; curl -fsSLO https://download.redis.io/releases/redis-8.12.2.tar.gz; echo '4e8d8d5d9922eff2357a1c091bf1dc88438c3cded5dd1a826b38d0a8dd667c00  redis-8.12.2.tar.gz' | sha256sum -c; tar xzf redis-8.12.2.tar.gz; cd redis-8.12.2; make -j4 MALLOC=libc REDIS_CFLAGS=-D_GNU_SOURCE > make.log 2>&1 || { grep -nE 'rror' make.log | head -40; tail -60 make.log; exit 1; }; tail -5 make.log; ldd src/redis-server.exe; ls -l src/*.exe"
       - name: Test suite
         continue-on-error: true
         shell: cmd
