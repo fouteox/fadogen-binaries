@@ -2,7 +2,7 @@ name: Probe Redis for Windows
 on:
   push:
     branches: [claude/project-thread-ixok5w]
-    paths: ['.github/workflows/probe-redis.yml']
+    paths: ['.github/workflows/probe-redis.yml', '.github/scripts/native_packages/**']
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,6 @@ jobs:
       - name: Verify
         run: uv run --locked --no-dev python .github/scripts/package-services.py verify --plan package-plan.json --id redis-8-windows-x86_64
       - name: Benchmark against the current port
-        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
         run: |

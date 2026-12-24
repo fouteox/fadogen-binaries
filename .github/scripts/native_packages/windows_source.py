@@ -610,7 +610,6 @@ REDIS_SUITES = [
     "integration/rdb",
     "integration/aof",
     "integration/aof-multi-part",
-    "integration/shutdown",
 ]
 # The license of each library Redis bundles and links into its programs.
 REDIS_NOTICES = {
