@@ -421,6 +421,10 @@ def build_postgresql(package, work, cache):
     )
     generate_parsers(build, env)
     _call(["meson", "compile", "-C", build], env=env)
+    # The tests stop a server and read its state with `ps -o`, which MSYS2's own
+    # ps lacks. procps-ng, installed under another name for that reason, has it.
+    programs = toolchain.root / "usr/bin"
+    shutil.copy2(programs / "procps.exe", programs / "ps.exe")
     suites = [argument for suite in TEST_SUITES["postgresql"] for argument in ("--suite", suite)]
     _call(["meson", "test", "-C", build, "--print-errorlogs", "--num-processes", "4", *suites], env=env)
     _call(["meson", "install", "-C", build, "--no-rebuild", "--quiet"], env=env)
