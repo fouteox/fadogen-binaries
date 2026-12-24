@@ -641,7 +641,10 @@ def build_redis(package, work, cache):
     shutil.copy2(programs / "procps.exe", programs / "ps.exe")
     suites = [argument for suite in REDIS_SUITES for argument in ("--single", suite)]
     try:
-        toolchain.run(["sh", "runtest", "--clients", "4", "--timeout", "600", *suites], {}, cwd=source)
+        # One suite at a time: several of them measure how long the server takes,
+        # 150 ms of slack at the least, and a suite that rewrites or loads a
+        # file beside them takes more than that from the runner.
+        toolchain.run(["sh", "runtest", "--clients", "1", "--timeout", "600", *suites], {}, cwd=source)
     finally:
         # A failed test leaves its servers' folders, each with its log.
         for output in (source / "tests/tmp").glob("*/std*"):
