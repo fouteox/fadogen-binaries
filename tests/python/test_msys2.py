@@ -158,7 +158,7 @@ class FakeToolchain:
     def __init__(self, root, downloader):
         self.root, self.calls = Path(root), []
         FakeToolchain.last = self
-        for path in [msys2.RUNTIME_LIBRARY, msys2.RUNTIME_LICENSE]:
+        for path in [msys2.RUNTIME_LIBRARY, msys2.RUNTIME_LICENSE, "usr/bin/procps.exe"]:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_text(path)
 
