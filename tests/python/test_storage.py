@@ -15,8 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages import storage
 from native_packages.common import read_json
 from native_packages.planning import archive_name
+from native_packages.signature import PREFIX, seal, unseal
 from native_packages.storage import Store, publish_archives, published, read_catalogues
 from test_planning import package
+from test_signature import shared_key
 
 
 def catalogue_key(target):
@@ -31,7 +33,8 @@ class MemoryStore(Store):
     """Exercise the real Store orchestration against an in-memory S3 endpoint."""
 
     def __init__(self, objects):
-        super().__init__("test-bucket", "https://storage.example.test")
+        key, signers = shared_key()
+        super().__init__("test-bucket", "https://storage.example.test", signing_key=key, signers=signers)
         self.objects = dict(objects)
         self.calls = []
         self.deleted_batches = []
@@ -44,6 +47,17 @@ class MemoryStore(Store):
         self.on_list = None
         # Upstream source files by URL; any other URL is unreachable.
         self.upstream = {}
+
+    def sealed(self, catalogues):
+        """The sealed objects that hold `catalogues`, by name."""
+        return {
+            PREFIX + name: seal(name, catalogue, self.signing_key, signers=self.signers)
+            for name, catalogue in catalogues.items()
+        }
+
+    def opened(self, name):
+        """The catalogue the sealed object of `name` holds."""
+        return unseal(name, self.objects[PREFIX + name], signers=self.signers)
 
     def download(self, url, checksum, directory):
         if url not in self.upstream:
@@ -181,6 +195,18 @@ class PublicReadTests(unittest.TestCase):
             read_catalogues(["metadata-php.json", "metadata-new.json"], Path(directory) / "metadata")
             self.assertEqual(read_json(Path(directory) / "metadata/metadata-php.json"), {"8.5": {}})
             self.assertEqual(read_json(Path(directory) / "metadata/metadata-new.json"), {})
+
+    def test_the_sealed_catalogue_is_the_one_read(self):
+        key, signers = shared_key()
+        name = "metadata-php.json"
+        document = seal(name, {"8.5": {}}, key, signers=signers)
+        self.serve({name: '{"8.5": {"latest": "forged"}}', PREFIX + name: document})
+        with tempfile.TemporaryDirectory() as directory:
+            read_catalogues([name], directory, signers=signers)
+            self.assertEqual(read_json(Path(directory) / name), {"8.5": {}})
+            self.serve({PREFIX + name: document.replace("8.5", "8.6")})
+            with self.assertRaisesRegex(ValueError, "Signature refused"):
+                read_catalogues([name], directory, signers=signers)
 
     def test_any_other_answer_is_an_error_not_an_empty_catalogue(self):
         self.serve({"status": 403})
@@ -378,7 +404,7 @@ class CatalogueTests(unittest.TestCase):
         for failure in ["(NoSuchKey)", "(AccessDenied)"]:
             with self.subTest(failure=failure):
                 self.store = MemoryStore(objects)
-                self.store.get_failures[(catalogue_key("linux-arm64"), 2)] = failure
+                self.store.get_failures[(PREFIX + catalogue_key("linux-arm64"), 2)] = failure
                 with self.assertRaises(RuntimeError):
                     self.reconcile(replacement=True)
                 self.assertEqual(self.store.deleted_batches, [])
@@ -386,10 +412,10 @@ class CatalogueTests(unittest.TestCase):
 
     def test_remote_catalogues_are_reloaded_before_cleanup_and_divergence_refuses_it(self):
         changed = catalogue_key("linux-arm64")
-        self.store.on_list = lambda: self.store.objects.update({changed: "{}"})
+        self.store.on_list = lambda: self.store.objects.update(self.store.sealed({changed: {}}))
         with self.assertRaisesRegex(RuntimeError, "changed"):
             self.reconcile(replacement=True)
-        self.assertGreaterEqual(self.store.get_counts[changed], 2)
+        self.assertGreaterEqual(self.store.get_counts[PREFIX + changed], 2)
         self.assertEqual(self.store.deleted_batches, [])
 
     def test_malformed_retained_catalogue_refuses_cleanup(self):
@@ -407,6 +433,44 @@ class CatalogueTests(unittest.TestCase):
             self.reconcile()
         self.assertIn(retired, self.store.objects)
         self.assertEqual(self.store.deleted_batches, [[old_target]])
+
+    def test_every_catalogue_is_published_sealed_beside_its_open_copy(self):
+        self.reconcile(replacement=True)
+        for target in ("darwin-arm64", "linux-arm64", "windows-x86_64"):
+            name = catalogue_key(target)
+            self.assertEqual(self.store.opened(name), json.loads(self.store.objects[name]))
+
+    def test_a_sealed_catalogue_that_did_not_change_is_not_written_again(self):
+        self.reconcile()
+        self.store.calls.clear()
+        self.reconcile()
+        self.assertFalse([call for call in self.store.calls if call[1] == "put-object"])
+
+    def test_an_open_copy_never_replaces_what_the_sealed_catalogue_says(self):
+        name = catalogue_key("linux-arm64")
+        self.reconcile()
+        forged = {**entry(self.keep), "sha256": "f" * 64}
+        self.store.objects[name] = json.dumps({"valkey": {"9": forged}})
+        self.reconcile(replacement=True)
+        self.assertEqual(self.store.opened(name), {"valkey": {"9": entry(self.keep)}})
+
+    def test_a_catalogue_the_publication_did_not_sign_stops_it(self):
+        name = catalogue_key("linux-arm64")
+        self.reconcile()
+        document = json.loads(self.store.objects[PREFIX + name])
+        document["signed"] = document["signed"].replace("a" * 64, "f" * 64)
+        self.store.objects[PREFIX + name] = json.dumps(document)
+        self.store.calls.clear()
+        with self.assertRaisesRegex(ValueError, "Signature refused"):
+            self.reconcile(replacement=True)
+        self.assertFalse([call for call in self.store.calls if call[1] != "get-object"])
+
+    def test_a_retired_target_loses_its_sealed_catalogue_too(self):
+        old_target = catalogue_key("darwin-x86_64")
+        self.store.objects.update({old_target: "{}"} | self.store.sealed({old_target: {}}))
+        self.reconcile()
+        self.assertNotIn(old_target, self.store.objects)
+        self.assertNotIn(PREFIX + old_target, self.store.objects)
 
     def test_published_catalogues_require_cache_revalidation(self):
         self.reconcile(replacement=True)

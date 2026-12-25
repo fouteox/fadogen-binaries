@@ -306,6 +306,7 @@ jobs:
           AWS_DEFAULT_REGION: us-east-1
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          CATALOGUE_SIGNING_KEY: ${{ secrets.CATALOGUE_SIGNING_KEY }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py publish-metadata
 
   stale:

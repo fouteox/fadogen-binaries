@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
+from native_packages.signature import PREFIX
 from runtime_packages.catalogues import catalogue_name, merge_catalogues
 from runtime_packages.storage import reconcile
 from test_runtime_catalogues import package, receipt
@@ -40,10 +41,19 @@ class RuntimeStorageTests(unittest.TestCase):
         row = package()
         name = catalogue_name(row)
         store = MemoryStore({name: "{}", "composer-2.10.2.tar.gz": "old", receipt(row)["filename"]: "new"})
-        store.get_failures[(name, 2)] = "(AccessDenied)"
+        store.get_failures[(PREFIX + name, 2)] = "(AccessDenied)"
         with self.assertRaises(RuntimeError):
             reconcile(store, [row], [receipt(row)], tools=["composer"])
         self.assertEqual(store.deleted_batches, [])
+
+    def test_a_retired_target_loses_its_sealed_catalogue_and_a_kept_one_does_not(self):
+        linux = package("garage", os="linux", arch="arm64")
+        retired = catalogue_name(package("garage", os="darwin", arch="x86_64"))
+        store = MemoryStore({receipt(linux)["filename"]: "new"})
+        store.objects.update(store.sealed({retired: {}}))
+        reconcile(store, [linux], [receipt(linux)], tools=["garage"])
+        self.assertNotIn(PREFIX + retired, store.objects)
+        self.assertEqual(store.opened(catalogue_name(linux))["filename"], receipt(linux)["filename"])
 
     def test_missing_uploaded_archive_prevents_metadata_switch(self):
         row = package()
@@ -55,9 +65,8 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_unchanged_catalogue_has_no_upload(self):
         row = package()
         after = merge_catalogues({}, [receipt(row)], [row])
-        store = MemoryStore(
-            {catalogue_name(row): json.dumps(after[catalogue_name(row)]), receipt(row)["filename"]: "archive"}
-        )
+        store = MemoryStore({receipt(row)["filename"]: "archive"})
+        store.objects.update(store.sealed(after))
         reconcile(store, [row], [], tools=["composer"])
         self.assertFalse(any(call[1] == "put-object" for call in store.calls))
 

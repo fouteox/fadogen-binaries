@@ -7,6 +7,8 @@ from pathlib import Path
 from native_packages.common import file_digest, read_json, write_json
 from native_packages.copyleft import mirror, source_key, source_keys
 from native_packages.planning import identity
+from native_packages.signature import PREFIX
+from native_packages.storage import is_catalogue
 
 from .catalogues import catalogue_name, matching_modules, merge_catalogues, previous_record
 from .php import validate_php_receipt
@@ -121,7 +123,8 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         store.fetch_catalogues(names, directory, require_existing=True)
         if {name: read_json(directory / name) for name in names} != after:
             raise RuntimeError("Runtime catalogues changed after publication; cleanup refused")
-        retired = sorted(key for key in keys - set(names) if catalogues.fullmatch(key))
+        current = {prefix + name for prefix in ("", PREFIX) for name in names}
+        retired = sorted(key for key in keys - current if is_catalogue(key, catalogues))
         obsolete = sorted(key for key in keys - referenced if archives.fullmatch(key))
         store.delete_keys(retired)
         store.delete_keys(obsolete)
