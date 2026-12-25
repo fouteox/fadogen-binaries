@@ -165,6 +165,38 @@ PHP archives, independent utility packages and unrelated bucket objects are outs
 this cleanup. Reconciliation also runs when no package needs rebuilding. There is
 no separate compatibility catalogue or archive-retention period.
 
+## Signed catalogues
+
+A catalogue names the archives an installation runs and their digests. Each is
+published as `signed/<name>`, a JSON document of two strings:
+
+- `signed` is the text the signature covers: a JSON object with the `name` of the
+  catalogue, the time it was `issued` in seconds since the epoch, and the `catalogue`.
+- `signature` is what `ssh-keygen -Y sign` gives for that text, in the namespace
+  `catalogue@fadogen.app`.
+
+A reader verifies the signature against `.github/config/catalogue-signers`, then
+the name, so one catalogue cannot stand for another, and refuses one issued before
+the last it accepted. To check a catalogue by hand:
+
+```sh
+curl -fsS https://binaries.fadogen.app/signed/metadata-composer.json > sealed.json
+jq -j .signed sealed.json > content.json
+jq -j .signature sealed.json > content.sig
+ssh-keygen -Y verify -f .github/config/catalogue-signers -I catalogue@fadogen.app \
+  -n catalogue@fadogen.app -s content.sig < content.json
+```
+
+Every job reads the sealed catalogues and verifies them, the publication included:
+it never signs again a content someone else wrote to the bucket. The open
+`metadata-*.json` copies serve the readers that do not verify yet. They are read
+only for a catalogue that was never sealed.
+
+The private key is the `CATALOGUE_SIGNING_KEY` secret of the `publish` environment.
+To replace it, first add the new public key to `catalogue-signers` and to the
+application, then change the secret once that version of the application is in use,
+and remove the old key last.
+
 ## Deprecated and disabled majors
 
 Homebrew retires a formula in three steps: it deprecates it, then disables it, then

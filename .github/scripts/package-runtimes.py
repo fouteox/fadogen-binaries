@@ -31,7 +31,11 @@ from runtime_packages.storage import reconcile
 
 
 def store():
-    return Store(os.environ.get("R2_BUCKET_NAME"), os.environ.get("R2_ENDPOINT"))
+    return Store(
+        os.environ.get("R2_BUCKET_NAME"),
+        os.environ.get("R2_ENDPOINT"),
+        signing_key=os.environ.get("CATALOGUE_SIGNING_KEY"),
+    )
 
 
 def output(name, value):

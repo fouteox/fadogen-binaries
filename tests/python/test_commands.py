@@ -13,6 +13,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from native_packages.common import read_json, write_json
+from native_packages.signature import PREFIX
 from test_planning import package
 from test_storage import MemoryStore, built, catalogue_key, entry
 
@@ -57,7 +58,7 @@ class CommandTests(unittest.TestCase):
             self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
         self.assertIn(retained, remote.objects)
         # Read, read back after publication, then read again by the source cleanup.
-        self.assertEqual(remote.get_counts[catalogue_key("linux-arm64")], 3)
+        self.assertEqual(remote.get_counts[PREFIX + catalogue_key("linux-arm64")], 3)
         self.assertEqual(read_json(incomplete), {})
         self.assertFalse((self.directory / catalogue_key("linux-arm64")).exists())
 

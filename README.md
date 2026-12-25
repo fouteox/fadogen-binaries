@@ -186,6 +186,11 @@ It runs in the `publish` GitHub environment, where the `R2_*` secrets belong, wi
 workflow artifacts. Every other job reads the catalogues over HTTPS, as the
 application does.
 
+A catalogue is published sealed, under `signed/<name>`: its content, its name and its
+date, signed with a key that job alone receives. The credentials of the bucket are
+therefore not enough to make the application install another archive. See
+[signed catalogues](docs/native-packaging.md#signed-catalogues).
+
 Pull requests run packaging and qualification without signing secrets, R2 access or
 attestations. Windows repackages vendor archives whose version and SHA-256 the
 repository pins, leaves out the files Fadogen does not use
