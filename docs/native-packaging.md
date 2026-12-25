@@ -189,8 +189,8 @@ ssh-keygen -Y verify -f .github/config/catalogue-signers -I catalogue@fadogen.ap
 
 Every job reads the sealed catalogues and verifies them, the publication included:
 it never signs again a content someone else wrote to the bucket. The open
-`metadata-*.json` copies serve the readers that do not verify yet. They are read
-only for a catalogue that was never sealed.
+`metadata-*.json` copies serve the readers that do not verify yet. No job reads
+one, but to tell whether it still says what the sealed catalogue does.
 
 The private key is the `CATALOGUE_SIGNING_KEY` secret of the `publish` environment.
 To replace it, first add the new public key to `catalogue-signers` and to the

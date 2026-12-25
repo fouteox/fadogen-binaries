@@ -36,6 +36,9 @@ class MemoryStore(Store):
         key, signers = shared_key()
         super().__init__("test-bucket", "https://storage.example.test", signing_key=key, signers=signers)
         self.objects = dict(objects)
+        self.hold(
+            {name: json.loads(text) for name, text in objects.items() if storage.CATALOGUE.fullmatch(name)}
+        )
         self.calls = []
         self.deleted_batches = []
         self.get_counts = {}
@@ -54,6 +57,11 @@ class MemoryStore(Store):
             PREFIX + name: seal(name, catalogue, self.signing_key, signers=self.signers)
             for name, catalogue in catalogues.items()
         }
+
+    def hold(self, catalogues):
+        """Put `catalogues` in the bucket as a publication does, by name: sealed, beside an open copy."""
+        self.objects.update({name: json.dumps(catalogue) for name, catalogue in catalogues.items()})
+        self.objects.update(self.sealed(catalogues))
 
     def opened(self, name):
         """The catalogue the sealed object of `name` holds."""
@@ -189,11 +197,11 @@ class PublicReadTests(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def test_an_absent_catalogue_reads_as_empty(self):
+    def test_an_absent_catalogue_reads_as_empty_whatever_its_open_copy_says(self):
         self.serve({"metadata-php.json": '{"8.5": {}}'})
         with tempfile.TemporaryDirectory() as directory:
             read_catalogues(["metadata-php.json", "metadata-new.json"], Path(directory) / "metadata")
-            self.assertEqual(read_json(Path(directory) / "metadata/metadata-php.json"), {"8.5": {}})
+            self.assertEqual(read_json(Path(directory) / "metadata/metadata-php.json"), {})
             self.assertEqual(read_json(Path(directory) / "metadata/metadata-new.json"), {})
 
     def test_the_sealed_catalogue_is_the_one_read(self):
@@ -214,11 +222,6 @@ class PublicReadTests(unittest.TestCase):
             read_catalogues(["metadata-php.json"], directory)
         with self.assertRaises(HTTPError):
             published("sources/a/b")
-
-    def test_a_catalogue_that_is_no_object_is_refused(self):
-        self.serve({"metadata-php.json": "[]"})
-        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "Invalid"):
-            read_catalogues(["metadata-php.json"], directory)
 
     def test_a_served_source_is_known(self):
         self.serve({"sources/a/x.tar.gz": "x"})
@@ -282,10 +285,15 @@ class CatalogueTests(unittest.TestCase):
     def test_removed_major_and_excluded_service_are_pruned_before_their_archives(self):
         retired = "postgresql-17.6-linux-arm64.tar.gz"
         excluded = "valkey-9.0.0-windows-x86_64.zip"
-        self.store.objects[catalogue_key("linux-arm64")] = json.dumps(
-            {"valkey": {"9": entry(self.keep)}, "postgresql": {"17": entry(retired)}}
+        self.store.hold(
+            {
+                catalogue_key("linux-arm64"): {
+                    "valkey": {"9": entry(self.keep)},
+                    "postgresql": {"17": entry(retired)},
+                },
+                catalogue_key("windows-x86_64"): {"valkey": {"9": entry(excluded)}},
+            }
         )
-        self.store.objects[catalogue_key("windows-x86_64")] = json.dumps({"valkey": {"9": entry(excluded)}})
         self.store.objects.update({retired: "archive", excluded: "archive"})
         self.reconcile()
         self.assertNotIn(retired, self.store.objects)
@@ -295,9 +303,8 @@ class CatalogueTests(unittest.TestCase):
     def test_old_target_catalogue_is_deleted_before_its_unreferenced_archive(self):
         old_target = catalogue_key("darwin-x86_64")
         retired = "redis-8.0.1-darwin-x86_64.tar.gz"
-        self.store.objects.update(
-            {old_target: json.dumps({"redis": {"8": entry(retired)}}), retired: "archive"}
-        )
+        self.store.hold({old_target: {"redis": {"8": entry(retired)}}})
+        self.store.objects[retired] = "archive"
         self.reconcile()
         self.assertNotIn(old_target, self.store.objects)
         self.assertNotIn(retired, self.store.objects)
@@ -306,7 +313,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_archive_referenced_by_a_retained_catalogue_survives_retired_target_cleanup(self):
         old_target = catalogue_key("darwin-x86_64")
-        self.store.objects[old_target] = json.dumps({"valkey": {"9": entry(self.keep)}})
+        self.store.hold({old_target: {"valkey": {"9": entry(self.keep)}}})
         self.reconcile()
         self.assertNotIn(old_target, self.store.objects)
         self.assertIn(self.keep, self.store.objects)
@@ -336,9 +343,7 @@ class CatalogueTests(unittest.TestCase):
         }
         self.store.objects.update(dict.fromkeys(removable | protected, "foreign or archive bytes"))
         # Source cleanup reads every catalogue of the bucket, foreign ones included.
-        self.store.objects.update(
-            {"metadata-php-darwin-x86_64.json": "{}", "metadata-services-backup.json": "{}"}
-        )
+        self.store.hold({"metadata-php-darwin-x86_64.json": {}, "metadata-services-backup.json": {}})
         self.reconcile()
         self.assertTrue(removable.isdisjoint(self.store.objects))
         self.assertTrue(protected.issubset(self.store.objects))
@@ -357,7 +362,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn(self.keep, self.store.objects)
 
     def test_any_metadata_upload_failure_prevents_all_deletion(self):
-        self.store.objects[catalogue_key("windows-x86_64")] = json.dumps({"valkey": {"9": entry(self.keep)}})
+        self.store.hold({catalogue_key("windows-x86_64"): {"valkey": {"9": entry(self.keep)}}})
         self.store.failed_upload = catalogue_key("windows-x86_64")
         with self.assertRaises(RuntimeError):
             self.reconcile(replacement=True)
@@ -419,7 +424,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(self.store.deleted_batches, [])
 
     def test_malformed_retained_catalogue_refuses_cleanup(self):
-        self.store.objects[catalogue_key("linux-arm64")] = json.dumps({"valkey": {"9": {"latest": "9.0.0"}}})
+        self.store.hold({catalogue_key("linux-arm64"): {"valkey": {"9": {"latest": "9.0.0"}}}})
         with self.assertRaises(ValueError):
             self.reconcile(replacement=True)
         self.assertEqual(self.store.deleted_batches, [])
@@ -479,6 +484,13 @@ class CatalogueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Signature refused"):
             self.reconcile(replacement=True)
         self.assertFalse([call for call in self.store.calls if call[1] != "get-object"])
+
+    def test_a_catalogue_that_is_only_open_stops_the_cleanup_of_sources(self):
+        source = f"sources/{'a' * 64}/orphan.tar.gz"
+        self.store.objects.update({"metadata-garage-linux-arm64.json": "{}", source: "bytes"})
+        with self.assertRaisesRegex(RuntimeError, "No sealed catalogue: metadata-garage-linux-arm64.json"):
+            self.reconcile()
+        self.assertIn(source, self.store.objects)
 
     def test_a_retired_target_loses_its_sealed_catalogue_too(self):
         old_target = catalogue_key("darwin-x86_64")

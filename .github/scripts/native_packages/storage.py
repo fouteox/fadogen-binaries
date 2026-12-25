@@ -46,34 +46,14 @@ def published(key):
     return True
 
 
-def _open_catalogue(name, read, signers):
-    """The catalogue `name`, and whether it is sealed, `read` giving an object's text or None.
-
-    One the bucket does not hold is empty. One never published sealed is read
-    from its open copy, which its next publication seals.
-    """
-    document = read(PREFIX + name)
-    if document is not None:
-        return unseal(name, document, signers=signers), True
-    document = read(name)
-    catalogue = {} if document is None else json.loads(document)
-    if not isinstance(catalogue, dict):
-        raise ValueError(f"Invalid catalogue: {name}")
-    return catalogue, False
-
-
 def read_catalogues(names, directory, *, signers=SIGNERS):
     """Write the served catalogues `names` below `directory`, an absent one as empty."""
-
-    def read(key):
-        response = _open_public(key)
-        if response is None:
-            return None
-        with response:
-            return response.read().decode()
-
     for name in names:
-        catalogue, _ = _open_catalogue(name, read, signers)
+        catalogue = {}
+        response = _open_public(PREFIX + name)
+        if response is not None:
+            with response:
+                catalogue = unseal(name, response.read().decode(), signers=signers)
         write_json(Path(directory) / name, catalogue)
 
 
@@ -156,15 +136,16 @@ class Store:
         for filename in filenames:
             if not re.fullmatch(r"metadata-[a-z0-9_-]+\.json", filename):
                 raise ValueError(f"Invalid catalogue filename: {filename}")
-            catalogue, sealed = _open_catalogue(filename, self.read_text, self.signers)
-            if require_existing and not sealed:
+            document = self.read_text(PREFIX + filename)
+            if document is None and require_existing:
                 raise RuntimeError(f"No sealed catalogue: {filename}")
+            catalogue = {} if document is None else unseal(filename, document, signers=self.signers)
             destination = directory / filename
             write_json(destination, catalogue)
             # What an unchanged catalogue is told by. One is published again when it
-            # was never sealed, or when a failed upload left its two copies apart.
+            # is absent, or when a failed upload left its two copies apart.
             original = destination.with_suffix(".json.orig")
-            if sealed and self._open_copy_matches(filename, catalogue):
+            if document is not None and self._open_copy_matches(filename, catalogue):
                 shutil.copyfile(destination, original)
             else:
                 original.unlink(missing_ok=True)
@@ -250,6 +231,10 @@ class Store:
         A catalogue deleted since then lists nothing and reads as empty.
         """
         catalogues = sorted({key.removeprefix(PREFIX) for key in keys if is_catalogue(key, CATALOGUE)})
+        # What an open copy alone names cannot be trusted, nor its sources removed.
+        unsealed = [name for name in catalogues if PREFIX + name not in keys]
+        if unsealed:
+            raise RuntimeError(f"No sealed catalogue: {', '.join(unsealed)}")
         with tempfile.TemporaryDirectory() as temporary:
             self.fetch_catalogues(catalogues, temporary)
             referenced = set()
