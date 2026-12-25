@@ -84,6 +84,10 @@ class SealTests(unittest.TestCase):
             with self.subTest(document=document), self.assertRaisesRegex(ValueError, "Not a sealed"):
                 unseal(self.NAME, document, signers=self.signers)
 
+    def test_a_catalogue_that_is_no_object_is_neither_signed_nor_opened(self):
+        with self.assertRaisesRegex(ValueError, "Invalid catalogue"):
+            self.seal(["8.5"])
+
     def test_a_key_the_application_does_not_know_publishes_nothing(self):
         self.key, _ = new_key(self.directory, "other")
         with self.assertRaisesRegex(ValueError, "Signature refused"):

@@ -74,7 +74,7 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_access_denied_preserves_local_catalogue(self):
         name = "metadata-composer.json"
         store = MemoryStore({name: '{"latest":"2.10.2"}'})
-        store.get_failures[(name, 1)] = "(AccessDenied)"
+        store.get_failures[(PREFIX + name, 1)] = "(AccessDenied)"
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / name
             destination.write_text('{"keep":true}')

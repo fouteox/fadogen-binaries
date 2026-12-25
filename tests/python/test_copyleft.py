@@ -434,7 +434,7 @@ class PublicationTests(unittest.TestCase):
     def test_an_entry_built_from_the_planned_inputs_gains_its_sources_without_a_rebuild(self):
         row = with_sources(package(), "redis-8.10.1.tar.gz", "redis.rb")
         current = {**entry(row["filename"]), "latest": row["version"], "deps": row["deps"]}
-        self.store.objects[catalogue_key("darwin-arm64")] = json.dumps({"redis": {"8": current}})
+        self.store.hold({catalogue_key("darwin-arm64"): {"redis": {"8": current}}})
         self.store.objects[row["filename"]] = "archive"
         self.reconcile([row], [])
         self.assertEqual(len(self.catalogue("darwin-arm64")["redis"]["8"]["sources"]), 2)
@@ -494,7 +494,8 @@ class PublicationTests(unittest.TestCase):
                 }
             ],
         }
-        self.store.objects.update({"metadata-garage-linux-arm64.json": json.dumps(garage), shared: "bytes"})
+        self.store.hold({"metadata-garage-linux-arm64.json": garage})
+        self.store.objects[shared] = "bytes"
         self.reconcile([], [])
         self.assertIn(shared, self.store.objects)
 
@@ -508,9 +509,8 @@ class PublicationTests(unittest.TestCase):
                 )
             ],
         }
-        self.store.objects.update(
-            {catalogue_key("darwin-arm64"): json.dumps({"redis": {"8": listed}}), stale: "bytes"}
-        )
+        self.store.hold({catalogue_key("darwin-arm64"): {"redis": {"8": listed}}})
+        self.store.objects[stale] = "bytes"
         row, result = self.built()
         self.reconcile([row], [result])
         self.assertNotIn(stale, self.store.objects)
@@ -529,9 +529,8 @@ class PublicationTests(unittest.TestCase):
                 )
             ],
         }
-        self.store.objects.update(
-            {catalogue_key("darwin-arm64"): json.dumps({"redis": {"8": listed}}), kept: "bytes"}
-        )
+        self.store.hold({catalogue_key("darwin-arm64"): {"redis": {"8": listed}}})
+        self.store.objects[kept] = "bytes"
         row, _ = self.built()
         self.reconcile([row], [])
         self.assertIn(kept, self.store.objects)
@@ -541,9 +540,8 @@ class PublicationTests(unittest.TestCase):
         kept = source_object("redis-8.0.1.tar.gz")
         upstream = source("redis", "https://example.test/redis-8.0.1.tar.gz", sha("redis-8.0.1.tar.gz"))
         listed = {**entry(self.old), "sources": [published(upstream)]}
-        self.store.objects.update(
-            {catalogue_key("darwin-arm64"): json.dumps({"redis": {"8": listed}}), kept: "bytes"}
-        )
+        self.store.hold({catalogue_key("darwin-arm64"): {"redis": {"8": listed}}})
+        self.store.objects[kept] = "bytes"
         self.reconcile([], [], lifecycle={**MAINTAINED, "retired": True, "disableDate": "2026-12-01"})
         published_entry = self.catalogue("darwin-arm64")["redis"]["8"]
         self.assertEqual(published_entry["sources"], listed["sources"])
@@ -563,7 +561,8 @@ class PublicationTests(unittest.TestCase):
             "filename": "garage.tar.gz",
             "sources": [{"url": "https://elsewhere.test/x"}],
         }
-        self.store.objects.update({"metadata-garage-linux-arm64.json": json.dumps(broken), stale: "bytes"})
+        self.store.hold({"metadata-garage-linux-arm64.json": broken})
+        self.store.objects[stale] = "bytes"
         with self.assertRaisesRegex(ValueError, "Invalid source reference"):
             self.reconcile([], [])
         self.assertIn(stale, self.store.objects)

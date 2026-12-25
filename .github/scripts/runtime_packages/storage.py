@@ -130,7 +130,7 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         store.delete_keys(obsolete)
         # Every catalogue of this plan now exists, including one published for the first time.
         removed = (
-            store.remove_unreferenced_sources((keys | set(names)) - set(retired) - set(obsolete))
+            store.remove_unreferenced_sources((keys | current) - set(retired) - set(obsolete))
             if sources
             else []
         )
