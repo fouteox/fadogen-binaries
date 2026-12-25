@@ -446,6 +446,20 @@ class CatalogueTests(unittest.TestCase):
         self.reconcile()
         self.assertFalse([call for call in self.store.calls if call[1] == "put-object"])
 
+    def test_an_open_copy_left_behind_by_a_failed_upload_is_restored_before_cleanup(self):
+        name = catalogue_key("darwin-arm64")
+        self.reconcile()
+        for failed in (name, PREFIX + name):
+            with self.subTest(failed=failed):
+                self.store.failed_upload = failed
+                with self.assertRaises(RuntimeError):
+                    self.reconcile(replacement=True)
+                self.store.failed_upload = None
+                self.reconcile()
+                served = json.loads(self.store.objects[name])
+                self.assertEqual(served, self.store.opened(name))
+                self.assertIn(served["redis"]["8"]["filename"], self.store.objects)
+
     def test_an_open_copy_never_replaces_what_the_sealed_catalogue_says(self):
         name = catalogue_key("linux-arm64")
         self.reconcile()
@@ -453,6 +467,7 @@ class CatalogueTests(unittest.TestCase):
         self.store.objects[name] = json.dumps({"valkey": {"9": forged}})
         self.reconcile(replacement=True)
         self.assertEqual(self.store.opened(name), {"valkey": {"9": entry(self.keep)}})
+        self.assertEqual(json.loads(self.store.objects[name]), {"valkey": {"9": entry(self.keep)}})
 
     def test_a_catalogue_the_publication_did_not_sign_stops_it(self):
         name = catalogue_key("linux-arm64")

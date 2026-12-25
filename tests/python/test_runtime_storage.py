@@ -66,6 +66,7 @@ class RuntimeStorageTests(unittest.TestCase):
         row = package()
         after = merge_catalogues({}, [receipt(row)], [row])
         store = MemoryStore({receipt(row)["filename"]: "archive"})
+        store.objects.update({name: json.dumps(catalogue) for name, catalogue in after.items()})
         store.objects.update(store.sealed(after))
         reconcile(store, [row], [], tools=["composer"])
         self.assertFalse(any(call[1] == "put-object" for call in store.calls))

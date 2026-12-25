@@ -161,12 +161,20 @@ class Store:
                 raise RuntimeError(f"No sealed catalogue: {filename}")
             destination = directory / filename
             write_json(destination, catalogue)
-            # What an unchanged catalogue is told by. An open one is to be sealed.
+            # What an unchanged catalogue is told by. One is published again when it
+            # was never sealed, or when a failed upload left its two copies apart.
             original = destination.with_suffix(".json.orig")
-            if sealed:
+            if sealed and self._open_copy_matches(filename, catalogue):
                 shutil.copyfile(destination, original)
             else:
                 original.unlink(missing_ok=True)
+
+    def _open_copy_matches(self, filename, catalogue):
+        document = self.read_text(filename)
+        try:
+            return document is not None and json.loads(document) == catalogue
+        except ValueError:
+            return False
 
     def read_text(self, key):
         """The text of the object `key`, or None when the bucket holds none."""
