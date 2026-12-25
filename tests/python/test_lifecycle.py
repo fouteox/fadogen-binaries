@@ -300,7 +300,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn(frozen, store.objects)
         self.assertEqual(store.deleted_batches, [])
         self.assertEqual(
-            json.loads(store.objects[catalogue_key("darwin-arm64")])["postgresql"]["14"]["disableDate"],
+            store.opened(catalogue_key("darwin-arm64"))["postgresql"]["14"]["disableDate"],
             "2026-11-30",
         )
 

@@ -73,13 +73,16 @@ class RuntimeCommandTests(unittest.TestCase):
         write_json(receipts / f"{row['id']}.json", receipt)
         write_json(self.directory / "runtime-plan.json", {"packages": [row], "tools": ["composer"]})
         bucket = MemoryStore({catalogue_name(row): "{}"})
+        bucket.objects[catalogue_name(row)] = "{}"
 
         with patch.object(cli, "store", return_value=bucket):
             printed = self.invoke("publish-metadata")
 
         self.assertEqual(printed["failed"], {})
         self.assertIn(receipt["filename"], bucket.objects)
-        published = json.loads(bucket.objects[catalogue_name(row)])
+        # One that is not sealed goes with the retired catalogues.
+        self.assertNotIn(catalogue_name(row), bucket.objects)
+        published = bucket.opened(catalogue_name(row))
         self.assertEqual(published["filename"], receipt["filename"])
 
 

@@ -69,7 +69,7 @@ class CommandTests(unittest.TestCase):
         with patch.object(cli, "store", return_value=remote):
             self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
         self.assertEqual(remote.objects[receipt["filename"]], "archive")
-        published = json.loads(remote.objects[catalogue_key("darwin-arm64")])
+        published = remote.opened(catalogue_key("darwin-arm64"))
         self.assertEqual(published["redis"]["8"]["filename"], receipt["filename"])
 
     def test_an_archive_that_does_not_upload_keeps_the_published_entry_and_fails_the_run(self):
@@ -90,7 +90,7 @@ class CommandTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "not published: redis-8-darwin-arm64"),
         ):
             self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
-        self.assertEqual(json.loads(remote.objects[catalogue_key("darwin-arm64")]), before)
+        self.assertEqual(remote.opened(catalogue_key("darwin-arm64")), before)
         self.assertIn(old, remote.objects)
 
     def test_publication_requires_both_plan_and_receipts(self):

@@ -107,7 +107,10 @@ def preview_catalogue(metadata, results, plan, config):
 
 
 def is_catalogue(key, pattern):
-    """Whether `key` holds a catalogue whose name matches `pattern`, sealed or open."""
+    """Whether `key` holds a catalogue whose name matches `pattern`, sealed or not.
+
+    Only the sealed ones are ever read. One that is not is removed as retired.
+    """
     return pattern.fullmatch(key.removeprefix(PREFIX)) is not None
 
 
@@ -142,20 +145,12 @@ class Store:
             catalogue = {} if document is None else unseal(filename, document, signers=self.signers)
             destination = directory / filename
             write_json(destination, catalogue)
-            # What an unchanged catalogue is told by. One is published again when it
-            # is absent, or when a failed upload left its two copies apart.
+            # What an unchanged catalogue is told by, an absent one never being.
             original = destination.with_suffix(".json.orig")
-            if document is not None and self._open_copy_matches(filename, catalogue):
-                shutil.copyfile(destination, original)
-            else:
+            if document is None:
                 original.unlink(missing_ok=True)
-
-    def _open_copy_matches(self, filename, catalogue):
-        document = self.read_text(filename)
-        try:
-            return document is not None and json.loads(document) == catalogue
-        except ValueError:
-            return False
+            else:
+                shutil.copyfile(destination, original)
 
     def read_text(self, key):
         """The text of the object `key`, or None when the bucket holds none."""
@@ -230,11 +225,11 @@ class Store:
         catalogue in `keys`, a listing taken after this run published its own.
         A catalogue deleted since then lists nothing and reads as empty.
         """
-        catalogues = sorted({key.removeprefix(PREFIX) for key in keys if is_catalogue(key, CATALOGUE)})
-        # What an open copy alone names cannot be trusted, nor its sources removed.
-        unsealed = [name for name in catalogues if PREFIX + name not in keys]
-        if unsealed:
-            raise RuntimeError(f"No sealed catalogue: {', '.join(unsealed)}")
+        catalogues = sorted(
+            key.removeprefix(PREFIX)
+            for key in keys
+            if key.startswith(PREFIX) and is_catalogue(key, CATALOGUE)
+        )
         with tempfile.TemporaryDirectory() as temporary:
             self.fetch_catalogues(catalogues, temporary)
             referenced = set()
@@ -253,25 +248,24 @@ class Store:
             sealed.write_text(
                 seal(path.name, read_json(path), self.signing_key, signers=self.signers), encoding="utf-8"
             )
-            for key, body in ((path.name, path), (PREFIX + path.name, sealed)):
-                result = self.invoke(
-                    [
-                        "s3api",
-                        "put-object",
-                        "--bucket",
-                        self.bucket,
-                        "--key",
-                        key,
-                        "--body",
-                        str(body),
-                        "--content-type",
-                        "application/json",
-                        "--cache-control",
-                        "no-cache",
-                    ]
-                )
-                if result.returncode:
-                    raise RuntimeError(f"Metadata upload failed: {result.stderr.strip()}")
+            result = self.invoke(
+                [
+                    "s3api",
+                    "put-object",
+                    "--bucket",
+                    self.bucket,
+                    "--key",
+                    PREFIX + path.name,
+                    "--body",
+                    str(sealed),
+                    "--content-type",
+                    "application/json",
+                    "--cache-control",
+                    "no-cache",
+                ]
+            )
+            if result.returncode:
+                raise RuntimeError(f"Metadata upload failed: {result.stderr.strip()}")
 
     def reconcile_metadata(self, config, plan, results):
         """Reconcile the complete remote catalogue, then delete only unreferenced service objects.
@@ -304,8 +298,7 @@ class Store:
             }
             if observed != after:
                 raise RuntimeError("Remote service catalogues changed after publication; cleanup refused")
-            names = {f"metadata-services-{target}.json" for target in targets}
-            current_catalogues = names | {PREFIX + name for name in names}
+            current_catalogues = {f"{PREFIX}metadata-services-{target}.json" for target in targets}
             if not current_catalogues.issubset(keys):
                 raise RuntimeError("Current service catalogues are missing from the object listing")
             if not references.issubset(keys):
