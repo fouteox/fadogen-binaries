@@ -26,6 +26,7 @@ from native_packages.copyleft import (
 )
 from native_packages.homebrew import FormulaAPI, Unavailable
 from native_packages.lifecycle import maintained
+from native_packages.signature import PREFIX
 from runtime_packages.catalogues import catalogue_name
 from runtime_packages.planning import declared_sources
 from runtime_packages.storage import reconcile
@@ -400,7 +401,7 @@ class PublicationTests(unittest.TestCase):
         return row, result
 
     def catalogue(self, target):
-        return json.loads(self.store.objects[catalogue_key(target)])
+        return self.store.opened(catalogue_key(target))
 
     def test_sources_are_uploaded_before_the_catalogue_that_lists_them(self):
         row, result = self.built()
@@ -409,7 +410,7 @@ class PublicationTests(unittest.TestCase):
         uploads = [call[call.index("--key") + 1] for call in self.store.calls if call[1] == "put-object"]
         self.assertLess(
             max(uploads.index(source_object(name)) for name in ["redis-8.10.1.tar.gz", "redis.rb"]),
-            uploads.index(catalogue_key("darwin-arm64")),
+            uploads.index(PREFIX + catalogue_key("darwin-arm64")),
         )
         listed = self.catalogue("darwin-arm64")["redis"]["8"]["sources"]
         self.assertEqual(listed, [published(item) for item in row["corresponding_sources"]])
@@ -479,7 +480,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "Sources not mirrored"),
             ):
                 arguments.handler(arguments)
-        self.assertIn(catalogue_key("linux-arm64"), self.store.objects)
+        self.assertIn(PREFIX + catalogue_key("linux-arm64"), self.store.objects)
 
     def test_a_source_another_catalogue_lists_is_never_deleted(self):
         shared = source_object("readline-8.3.tar.gz")
@@ -600,7 +601,7 @@ class RuntimePublicationTests(unittest.TestCase):
         report = reconcile(store, [row], [runtime_receipt(row)], tools=["typesense"])
         self.assertEqual(report["unmirrored"], {})
         self.assertEqual(
-            json.loads(store.objects[name])["sources"],
+            store.opened(name)["sources"],
             [published(item) for item in row["corresponding_sources"]],
         )
         self.assertIn(source_object("typesense-30.2.tar.gz"), store.objects)
@@ -626,7 +627,7 @@ class RuntimePublicationTests(unittest.TestCase):
             self.stage(staged, CORRESPONDING)
             report = reconcile(store, [row], [receipt], tools=["php"], staged=staged)
         self.assertEqual(report["unmirrored"], {})
-        record = json.loads(store.objects[catalogue_name(row)])["8.5"]
+        record = store.opened(catalogue_name(row))["8.5"]
         self.assertEqual(record["sources"], [published(item) for item in CORRESPONDING])
         self.assertEqual(record["sources"][0]["version"], "8.5.10")
         for item in CORRESPONDING:
@@ -643,7 +644,7 @@ class RuntimePublicationTests(unittest.TestCase):
             self.stage(staged, CORRESPONDING[:2])
             report = reconcile(store, [row], [receipt], tools=["php"], staged=staged)
         self.assertEqual(list(report["unmirrored"]), [source_key(CORRESPONDING[2])])
-        self.assertEqual(json.loads(store.objects[catalogue_name(row)]), previous)
+        self.assertEqual(store.opened(catalogue_name(row)), previous)
 
 
 class KeyTests(unittest.TestCase):

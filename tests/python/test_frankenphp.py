@@ -367,12 +367,10 @@ class FrankenPHPCatalogueTests(unittest.TestCase):
         )
         report = reconcile(store, [php, franken], [fresh_php, fresh_franken], tools=["php", "frankenphp"])
         self.assertEqual(report["mismatched"], [franken["id"]])
-        published = json.loads(store.objects[catalogue_name(franken)])
+        published = store.opened(catalogue_name(franken))
         self.assertEqual(published["8.5"]["filename"], old)
         self.assertIn(old, store.objects)
-        self.assertEqual(
-            json.loads(store.objects[catalogue_name(php)])["8.5"]["filename"], fresh_php["filename"]
-        )
+        self.assertEqual(store.opened(catalogue_name(php))["8.5"]["filename"], fresh_php["filename"])
 
     def test_stale_dependencies_name_the_frankenphp_builds(self):
         entry = {"name": "frankenphp", "version": "v1.13.2", "url": "https://example.test/frankenphp.tgz"}

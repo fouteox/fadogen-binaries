@@ -123,7 +123,7 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         store.fetch_catalogues(names, directory, require_existing=True)
         if {name: read_json(directory / name) for name in names} != after:
             raise RuntimeError("Runtime catalogues changed after publication; cleanup refused")
-        current = {prefix + name for prefix in ("", PREFIX) for name in names}
+        current = {PREFIX + name for name in names}
         retired = sorted(key for key in keys - current if is_catalogue(key, catalogues))
         obsolete = sorted(key for key in keys - referenced if archives.fullmatch(key))
         store.delete_keys(retired)
