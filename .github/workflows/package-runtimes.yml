@@ -136,7 +136,7 @@ jobs:
           name: runtime-plan
       - name: Set up the PHP interpreter for portable PHP packages
         if: matrix.os == 'any'
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           tools: composer:2
@@ -168,7 +168,7 @@ jobs:
       - name: Install cargo-about
         if: steps.prepare.outputs.should-build == 'true' && matrix.crates
         timeout-minutes: 5
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about@0.9.3
       - uses: ./.github/actions/signing-keychain
